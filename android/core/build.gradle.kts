@@ -1,4 +1,5 @@
 plugins {
+    `java-library`
     id("org.jetbrains.kotlin.jvm")
 }
 
@@ -13,7 +14,7 @@ dependencies {
     // On the desktop, tests use the openpnp build of the same OpenCV version.
     compileOnly("org.openpnp:opencv:4.9.0-0")
     compileOnly("org.json:json:20240303")
-    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    api("com.squareup.okhttp3:okhttp:4.12.0")
 
     testImplementation("org.openpnp:opencv:4.9.0-0")
     testImplementation("org.json:json:20240303")
