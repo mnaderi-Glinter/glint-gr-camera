@@ -4,15 +4,20 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
 import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.text.InputType
+import android.text.method.ScrollingMovementMethod
 import android.view.KeyEvent
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.camera.core.CameraSelector
@@ -23,10 +28,20 @@ import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
+import com.glintlab.grosscam.core.GoogleRest
+import com.glintlab.grosscam.core.MatchResult
+import com.glintlab.grosscam.core.MatchStatus
+import com.glintlab.grosscam.core.Row
+import com.glintlab.grosscam.core.SampleEntry
+import com.glintlab.grosscam.core.TableLayout
+import com.glintlab.grosscam.core.matchSample
+import com.glintlab.grosscam.core.normalize
+import com.glintlab.grosscam.core.normalizeSpoken
 import com.glintlab.grosscam.databinding.ActivityMainBinding
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.opencv.android.OpenCVLoader
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -34,42 +49,61 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /**
- * One screen: camera preview, project ID, status. A Bluetooth shutter / foot pedal
- * (they send volume or Enter key presses) or the on-screen button takes a photo.
- * The service's reply is spoken; if the sample ID is unsure the app listens for an answer.
+ * One screen: camera preview, project ID, status, last measurement.
+ * A Bluetooth shutter / foot pedal (volume or Enter key presses) or the button takes a photo.
+ * All reading and measuring happens on the phone; results go to Google Drive + Sheets.
+ * If the sample ID can't be matched, the phone asks for it by voice.
  */
 class MainActivity : AppCompatActivity() {
 
     private lateinit var b: ActivityMainBinding
+    private lateinit var settings: Settings
+    private lateinit var auth: GoogleAuth
+    private lateinit var recorder: Recorder
+    private lateinit var analyzer: Analyzer
     private var imageCapture: ImageCapture? = null
     private var camera: androidx.camera.core.Camera? = null
     private lateinit var tts: TextToSpeech
     private var busy = false
-    private var pendingAnswerFor: String? = null
     private var lastTrigger = 0L
 
-    private val prefs by lazy { getSharedPreferences("grosscam", Context.MODE_PRIVATE) }
+    /** Capture waiting for a spoken sample ID. */
+    private class Waiting(val file: File, val project: String, val analysis: Analyzer.Result,
+                          val entries: List<SampleEntry>, var attempts: Int = 0)
+    private var waiting: Waiting? = null
+
     private val pendingDir by lazy { File(filesDir, "pending").apply { mkdirs() } }
+
+    private val signInLauncher = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
+        val ok = auth.onSignInResult(r.data)
+        status(if (ok) "Signed in to Google." else "Google sign-in was not completed.")
+        if (ok) loadStudy()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         b = ActivityMainBinding.inflate(layoutInflater)
         setContentView(b.root)
+        b.status.movementMethod = ScrollingMovementMethod()
 
-        b.project.setText(prefs.getString("project", ""))
+        if (!OpenCVLoader.initLocal()) status("OpenCV failed to load.")
+        settings = Settings(getSharedPreferences("grosscam", Context.MODE_PRIVATE))
+        auth = GoogleAuth(this)
+        recorder = Recorder(GoogleRest({ auth.accessToken() }), settings)
+        analyzer = Analyzer(this)
+        tts = TextToSpeech(this) { tts.language = Locale.US }
+
+        b.project.setText(settings.project)
         b.capture.setOnClickListener { trigger() }
         b.settings.setOnClickListener { showSettings() }
         b.retry.setOnClickListener { sendPending() }
-
-        tts = TextToSpeech(this) { tts.language = Locale.US }
+        b.signIn.setOnClickListener { signIn() }
 
         val needed = arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
-        if (needed.all { ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED }) {
-            startCamera()
-        } else {
-            requestPermissions(needed, 1)
-        }
+        if (needed.all { ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED }) startCamera()
+        else requestPermissions(needed, 1)
         updatePendingLabel()
+        signIn()
     }
 
     override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, results: IntArray) {
@@ -78,9 +112,26 @@ class MainActivity : AppCompatActivity() {
         else status("Camera permission is needed.")
     }
 
-    override fun onDestroy() {
-        tts.shutdown()
-        super.onDestroy()
+    override fun onDestroy() { tts.shutdown(); super.onDestroy() }
+
+    // ---------- Google ----------
+
+    private fun signIn() = auth.signIn(signInLauncher) { ok, err ->
+        status(if (ok) "Signed in to Google." else "Google sign-in failed: $err")
+        if (ok) loadStudy()
+    }
+
+    /** Read the project's sample list in the background so the first capture is quick. */
+    private fun loadStudy(refresh: Boolean = false) {
+        val project = settings.project
+        if (!PROJECT.matches(project)) return
+        lifecycleScope.launch {
+            val s = withContext(Dispatchers.IO) { runCatching { recorder.study(project, refresh) } }
+            s.onSuccess {
+                status("Project $project: ${it.entries.size} sample IDs loaded" +
+                    if (it.sheetIsStudy) "." else ".\nNo study Google Sheet found; logging to \"Grossing log $project\".")
+            }.onFailure { status("Could not open project $project in Drive: ${it.message}") }
+        }
     }
 
     // ---------- Hardware button ----------
@@ -103,10 +154,9 @@ class MainActivity : AppCompatActivity() {
         val now = System.currentTimeMillis()
         if (now - lastTrigger < 1500) return  // some remotes send two key codes per press
         lastTrigger = now
-        val waiting = pendingAnswerFor
         when {
             busy -> return
-            waiting != null -> listenForAnswer(waiting)
+            waiting != null -> listen()
             else -> capture()
         }
     }
@@ -123,98 +173,159 @@ class MainActivity : AppCompatActivity() {
                 .setJpegQuality(95)
                 .build()
             provider.unbindAll()
-            camera = provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, preview, imageCapture)
+            camera = provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, preview, imageCapture).also {
+                it.cameraControl.setZoomRatio(settings.zoom)
+            }
         }, ContextCompat.getMainExecutor(this))
     }
 
     private fun capture() {
         val project = b.project.text.toString().trim()
-        if (!Regex("""^\d{2}-\d{3}$""").matches(project)) {
+        if (!PROJECT.matches(project)) {
             speak("Please enter the project I D first.")
             status("Enter a project ID like 26-436.")
             return
         }
-        prefs.edit().putString("project", project).apply()
+        if (project != settings.project) { settings.project = project; loadStudy() }
         val ic = imageCapture ?: return
         busy = true
         status("Focusing…")
-
-        // Focus on the centre of the table before each shot.
         val point = b.preview.meteringPointFactory.createPoint(b.preview.width / 2f, b.preview.height / 2f)
         val action = FocusMeteringAction.Builder(point).setAutoCancelDuration(3, TimeUnit.SECONDS).build()
         val focus = camera?.cameraControl?.startFocusAndMetering(action)
         val shoot = Runnable {
             val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
             val file = File(pendingDir, "${project}_$stamp.jpg")
-            ic.takePicture(
-                ImageCapture.OutputFileOptions.Builder(file).build(),
-                ContextCompat.getMainExecutor(this),
+            ic.takePicture(ImageCapture.OutputFileOptions.Builder(file).build(), ContextCompat.getMainExecutor(this),
                 object : ImageCapture.OnImageSavedCallback {
-                    override fun onImageSaved(r: ImageCapture.OutputFileResults) {
-                        status("Analysing…")
-                        upload(file, project)
-                    }
-
+                    override fun onImageSaved(r: ImageCapture.OutputFileResults) { analyse(file, project) }
                     override fun onError(e: ImageCaptureException) {
-                        busy = false
-                        status("Camera error: ${e.message}")
-                        speak("Camera error.")
+                        busy = false; status("Camera error: ${e.message}"); speak("Camera error.")
                     }
                 })
         }
         if (focus != null) focus.addListener(shoot, ContextCompat.getMainExecutor(this)) else shoot.run()
     }
 
-    // ---------- Service calls ----------
+    // ---------- On-phone analysis ----------
 
-    private fun api(): Api? {
-        val url = prefs.getString("url", "").orEmpty()
-        if (url.isBlank()) {
-            status("Set the server address in Settings.")
-            return null
+    private fun analyse(file: File, project: String) {
+        status("Reading labels and measuring…")
+        updatePendingLabel()
+        lifecycleScope.launch {
+            val entries = withContext(Dispatchers.IO) {
+                runCatching { recorder.study(project).entries }.getOrDefault(emptyList())
+            }
+            val a = withContext(Dispatchers.Default) { runCatching { analyzer.analyze(file, settings.layout(), entries) } }
+            a.onFailure { busy = false; status("Analysis failed: ${it.message}\nPhoto kept on phone."); speak("Analysis failed."); return@launch }
+            val analysis = a.getOrThrow()
+            analysis.annotatedJpeg?.let { b.lastImage.setImageBitmap(BitmapFactory.decodeByteArray(it, 0, it.size)) }
+            val m = decide(analysis, entries, null)
+            if (m != null) save(file, project, analysis, m, null)
+            else {
+                waiting = Waiting(file, project, analysis, entries)
+                busy = false
+                status(describe(analysis) + "\n\nNo matching sample ID. Press the button and say the ID, \"skip\", or \"retake\".")
+                speak("I can't find a matching sample I D. Say the sample I D, or say skip, or retake.") { runOnUiThread { listen() } }
+            }
         }
-        return Api(url, prefs.getString("key", "").orEmpty())
     }
 
-    private fun upload(file: File, project: String) {
-        val api = api() ?: run { busy = false; updatePendingLabel(); return }
+    /** A result good enough to save without asking, or null to ask by voice. */
+    private fun decide(a: Analyzer.Result, entries: List<SampleEntry>, dictated: String?): MatchResult? {
+        val m = matchSample(a.reads(dictated), entries)
+        if (m.status == MatchStatus.MATCHED || m.status == MatchStatus.FUZZY) return m
+        if (entries.isEmpty()) {
+            // No list to check against: take a dictated ID, a barcode, or a label line that starts with the project ID.
+            val project = settings.project
+            val guess = dictated?.takeIf { it.isNotBlank() }?.let { it to "dictated" }
+                ?: a.barcodes.firstOrNull()?.let { it to "barcode" }
+                ?: listOf("slide", "cassette", "container").firstNotNullOfOrNull { src ->
+                    a.zoneText[src]?.lines()?.map(::normalize)?.firstOrNull { it.startsWith(project) }?.let { it to src }
+                }
+            return guess?.let { MatchResult(MatchStatus.UNMATCHED, it.first, it.second, 0.0, detail = "not checked against a sample list") }
+        }
+        return null
+    }
+
+    private fun describe(a: Analyzer.Result): String = buildString {
+        a.zoneText.forEach { (k, v) -> if (v.isNotBlank()) append("$k: ${v.replace('\n', ' ')}\n") }
+        if (a.barcodes.isNotEmpty()) append("barcode: ${a.barcodes.joinToString()}\n")
+        val pieces = a.tissue?.pieces.orEmpty()
+        pieces.maxByOrNull { it.areaMm2 }?.let {
+            append("tissue: %.1f × %.1f mm (%d piece%s)\n".format(it.lengthMm, it.widthMm, pieces.size, if (pieces.size == 1) "" else "s"))
+        }
+        if (a.flags.isNotEmpty()) append("flags: ${a.flags.joinToString("; ")}")
+    }.trim()
+
+    private fun save(file: File, project: String, a: Analyzer.Result, m: MatchResult, dictated: String?) {
+        busy = true
+        waiting = null
+        status(describe(a) + "\n\nSaving to Drive…")
+        val stamp = file.nameWithoutExtension.substringAfter('_')
+        val when_ = runCatching { SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).parse(stamp)!!) }.getOrDefault(stamp)
+        val capture = Row.Capture(
+            captureNumber = 0,
+            cassetteText = a.zoneText["cassette"].orEmpty().replace('\n', ' '),
+            slideText = a.zoneText["slide"].orEmpty().replace('\n', ' '),
+            containerText = a.zoneText["container"].orEmpty().replace('\n', ' '),
+            barcode = a.barcodes.joinToString("; "),
+            dictated = dictated.orEmpty(),
+            match = m, tissue = a.tissue, dateTime = when_, project = project, operator = settings.operator,
+            extraFlags = a.flags.filter { it !in a.tissue?.flags.orEmpty() } + listOfNotNull(m.detail.ifBlank { null }),
+        )
         lifecycleScope.launch {
-            val reply = withContext(Dispatchers.IO) {
-                runCatching { api.sendCapture(file, project, prefs.getString("operator", "").orEmpty()) }
-            }
+            val r = withContext(Dispatchers.IO) { runCatching { recorder.record(project, file.readBytes(), a, capture) } }
             busy = false
-            reply.onSuccess { r ->
-                file.delete()
-                handleReply(r)
+            r.onSuccess { n ->
+                file.delete(); sidecar(file).delete()
+                val piece = a.tissue?.pieces?.maxByOrNull { it.areaMm2 }
+                val size = piece?.let { ". Tissue %.0f by %.0f millimetres".format(it.lengthMm, it.widthMm) }.orEmpty()
+                val id = m.sampleId.ifBlank { "no I D" }
+                status("Saved #$n  $id  [${m.status}]\n\n" + describe(a))
+                speak("Saved number $n. ${spell(id)}$size.")
             }.onFailure { e ->
-                status("Upload failed, photo kept on phone.\n${e.message}")
+                if (dictated != null) sidecar(file).writeText(dictated)
+                status("Not uploaded, photo kept on phone (${e.message}). Use Send pending.")
                 speak("Upload failed. The photo is saved on the phone.")
             }
             updatePendingLabel()
         }
     }
 
-    private fun handleReply(r: CaptureReply) {
-        status("#${r.captureNumber}  ${r.sampleId.ifBlank { "no ID" }}  [${r.status}]\n\n${r.say}")
-        pendingAnswerFor = if (r.needsAnswer) r.captureId else null
-        speak(r.say) { if (r.needsAnswer) runOnUiThread { listenForAnswer(r.captureId) } }
-    }
+    private fun sidecar(f: File) = File(f.path.removeSuffix(".jpg") + ".dictated.txt")
 
+    /** Re-run photos that failed to upload (no voice questions; unmatched ones are saved as unmatched). */
     private fun sendPending() {
-        val files = pendingDir.listFiles()?.sortedBy { it.name }.orEmpty()
-        if (files.isEmpty() || busy) return
-        val f = files.first()
+        if (busy) return
+        val f = pendingDir.listFiles { x -> x.name.endsWith(".jpg") }?.minByOrNull { it.name } ?: return
+        if (waiting?.file == f) return
         busy = true
-        status("Sending ${f.name}…")
-        upload(f, f.name.substringBefore('_'))
+        val project = f.name.substringBefore('_')
+        val dictated = sidecar(f).takeIf { it.exists() }?.readText()
+        status("Re-processing ${f.name}…")
+        lifecycleScope.launch {
+            val r = withContext(Dispatchers.IO) {
+                runCatching {
+                    val entries = recorder.study(project).entries
+                    val a = analyzer.analyze(f, settings.layout(), entries)
+                    a to (decide(a, entries, dictated) ?: MatchResult(MatchStatus.UNMATCHED, detail = "re-sent without an ID"))
+                }
+            }
+            busy = false
+            r.onSuccess { (a, m) -> save(f, project, a, m, dictated) }
+                .onFailure { status("Still can't send: ${it.message}") }
+        }
     }
 
     private fun updatePendingLabel() {
-        val n = pendingDir.listFiles()?.size ?: 0
+        val n = pendingDir.listFiles { x -> x.name.endsWith(".jpg") }?.size ?: 0
         b.retry.text = if (n == 0) "Send pending" else "Send pending ($n)"
     }
 
     // ---------- Voice ----------
+
+    private fun spell(id: String) = id.replace("-", " dash ").replace("_", " ")
 
     private fun speak(text: String, done: (() -> Unit)? = null) {
         val id = System.nanoTime().toString()
@@ -227,28 +338,23 @@ class MainActivity : AppCompatActivity() {
         tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, id)
     }
 
-    private fun listenForAnswer(captureId: String) {
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            status("Speech recognition not available on this phone.")
-            return
-        }
+    private fun listen() {
+        val w = waiting ?: return
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) { status("Speech recognition not available on this phone."); return }
         busy = true
-        status("Listening… say the sample ID, \"yes\", or \"skip\".")
+        status("Listening… say the sample ID, \"skip\", or \"retake\".")
         val rec = SpeechRecognizer.createSpeechRecognizer(this)
         rec.setRecognitionListener(object : RecognitionListener {
             override fun onResults(results: Bundle) {
                 val said = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
-                rec.destroy()
-                sendAnswer(captureId, said)
+                rec.destroy(); busy = false
+                heard(w, said)
             }
-
             override fun onError(error: Int) {
-                rec.destroy()
-                busy = false
+                rec.destroy(); busy = false
                 status("Didn't catch that. Press the button to answer again.")
                 speak("Sorry, I didn't catch that. Press the button and try again.")
             }
-
             override fun onReadyForSpeech(params: Bundle?) {}
             override fun onBeginningOfSpeech() {}
             override fun onRmsChanged(rmsdB: Float) {}
@@ -257,50 +363,80 @@ class MainActivity : AppCompatActivity() {
             override fun onPartialResults(partialResults: Bundle?) {}
             override fun onEvent(eventType: Int, params: Bundle?) {}
         })
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+        rec.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-US")
-            .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-        rec.startListening(intent)
+            .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true))
     }
 
-    private fun sendAnswer(captureId: String, said: String) {
-        val api = api() ?: run { busy = false; return }
-        status("Heard: \"$said\"")
-        lifecycleScope.launch {
-            val reply = withContext(Dispatchers.IO) { runCatching { api.sendAnswer(captureId, said) } }
-            busy = false
-            reply.onSuccess { handleReply(it) }
-                .onFailure { status("Could not send answer: ${it.message}") }
+    private fun heard(w: Waiting, said: String) {
+        val word = said.trim().lowercase()
+        when {
+            word in setOf("retake", "again", "cancel", "delete", "discard") -> {
+                waiting = null; w.file.delete(); updatePendingLabel()
+                status("Discarded. Ready."); speak("Discarded. Ready for the next photo.")
+            }
+            word in setOf("skip", "save", "no id", "no i d", "unknown") ->
+                save(w.file, w.project, w.analysis, MatchResult(MatchStatus.UNMATCHED, detail = "saved without an ID"), null)
+            else -> {
+                val d = normalizeSpoken(said)
+                w.attempts++
+                val m = decide(w.analysis, w.entries, d)
+                when {
+                    m != null -> save(w.file, w.project, w.analysis, m, d)
+                    w.attempts >= 2 -> save(w.file, w.project, w.analysis,
+                        MatchResult(MatchStatus.UNMATCHED, d, "dictated", detail = "dictated ID not in sample list"), d)
+                    else -> {
+                        status("Heard \"$d\": not in the sample list. Press the button to try again.")
+                        speak("I heard ${spell(d)}. That is not in the sample list. Say it again, or say skip.") { runOnUiThread { listen() } }
+                    }
+                }
+            }
         }
     }
 
     // ---------- Settings ----------
 
     private fun showSettings() {
-        fun field(hint: String, key: String) = EditText(this).apply {
-            this.hint = hint
-            setText(prefs.getString(key, ""))
+        fun label(t: String) = TextView(this).apply { text = t; setPadding(0, 18, 0, 0) }
+        fun field(value: String, multi: Boolean = false) = EditText(this).apply {
+            setText(value)
+            if (multi) { inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE; maxLines = 8 }
         }
-        val url = field("Server address (https://…)", "url")
-        val key = field("API key", "key")
-        val op = field("Operator initials (optional)", "operator")
+        val op = field(settings.operator)
+        val zoom = field(settings.zoom.toString())
+        val root = field(settings.rootFolderId)
+        val lists = field(settings.listsFolderId)
+        val idsTab = field(settings.idsTab)
+        val tab = field(settings.grossingTab)
+        val layout = field(settings.layoutJson, multi = true)
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(48, 24, 48, 0)
-            addView(url); addView(key); addView(op)
+            setPadding(48, 12, 48, 0)
+            listOf("Operator initials" to op, "Camera zoom (3 = about 50 × 37 cm at 1 m)" to zoom,
+                "Images folder ID (Grossing-Accessioning Images)" to root, "Sample lists folder ID" to lists,
+                "Sample ID tab in study sheet" to idsTab, "Grossing tab name" to tab, "Table layout (mm)" to layout,
+            ).forEach { (t, v) -> addView(label(t)); addView(v) }
         }
-        AlertDialog.Builder(this).setTitle("Settings").setView(box)
+        AlertDialog.Builder(this).setTitle("Settings").setView(android.widget.ScrollView(this).apply { addView(box) })
             .setPositiveButton("Save") { _, _ ->
-                prefs.edit()
-                    .putString("url", url.text.toString().trim())
-                    .putString("key", key.text.toString().trim())
-                    .putString("operator", op.text.toString().trim())
-                    .apply()
+                settings.operator = op.text.toString().trim()
+                zoom.text.toString().toFloatOrNull()?.let { settings.zoom = it; camera?.cameraControl?.setZoomRatio(it) }
+                settings.rootFolderId = root.text.toString().trim()
+                settings.listsFolderId = lists.text.toString().trim()
+                settings.idsTab = idsTab.text.toString().trim()
+                settings.grossingTab = tab.text.toString().trim()
+                runCatching { TableLayout.fromJson(layout.text.toString()) }
+                    .onSuccess { settings.layoutJson = it.toJson() }
+                    .onFailure { status("Layout not saved: ${it.message}") }
+                loadStudy(refresh = true)
             }
+            .setNeutralButton("Reload sample list") { _, _ -> loadStudy(refresh = true) }
             .setNegativeButton("Cancel", null)
             .show()
     }
 
     private fun status(text: String) = runOnUiThread { b.status.text = text }
+
+    companion object { private val PROJECT = Regex("""^\d{2}-\d{3}$""") }
 }

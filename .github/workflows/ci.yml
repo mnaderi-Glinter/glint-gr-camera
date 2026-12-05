@@ -23,7 +23,7 @@ jobs:
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: "17" }
       - run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
-      - run: chmod +x gradlew && ./gradlew --no-daemon assembleDebug
+      - run: chmod +x gradlew && ./gradlew --no-daemon :core:test assembleDebug
       - uses: actions/upload-artifact@v4
         with:
           name: glint-grossing-cam-debug-apk

@@ -30,9 +30,19 @@
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1"
+            android:scrollbars="vertical"
             android:paddingTop="12dp"
             android:text="Press the button to capture."
-            android:textSize="22sp" />
+            android:textSize="20sp" />
+
+        <ImageView
+            android:id="@+id/lastImage"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:adjustViewBounds="true"
+            android:contentDescription="Last tissue measurement"
+            android:scaleType="fitCenter" />
 
         <Button
             android:id="@+id/capture"
@@ -52,6 +62,13 @@
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
                 android:text="Send pending" />
+
+            <Button
+                android:id="@+id/signIn"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Sign in" />
 
             <Button
                 android:id="@+id/settings"
