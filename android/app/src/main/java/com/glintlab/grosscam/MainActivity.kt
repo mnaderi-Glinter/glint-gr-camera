@@ -75,9 +75,9 @@ class MainActivity : AppCompatActivity() {
     private val pendingDir by lazy { File(filesDir, "pending").apply { mkdirs() } }
 
     private val signInLauncher = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
-        val ok = auth.onSignInResult(r.data)
-        status(if (ok) "Signed in to Google." else "Google sign-in was not completed.")
-        if (ok) loadStudy()
+        val err = auth.onSignInResult(r.resultCode, r.data)
+        status(if (err == null) "Signed in to Google." else "Google sign-in was not completed: $err.\nTap Sign in and finish the Google screens (choose scientist@glintlab.com, then Allow).")
+        if (err == null) loadStudy()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -107,7 +107,7 @@ class MainActivity : AppCompatActivity() {
         if (needed.all { ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED }) startCamera()
         else requestPermissions(needed, 1)
         updatePendingLabel()
-        signIn()
+        if (settings.testMode) status("Test mode: using typed sample IDs, nothing is uploaded. No sign-in needed.") else signIn()
     }
 
     override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, results: IntArray) {

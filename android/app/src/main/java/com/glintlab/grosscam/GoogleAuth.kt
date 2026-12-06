@@ -40,9 +40,12 @@ class GoogleAuth(private val activity: Activity) {
     }
 
     /** Call from the launcher's result callback. */
-    fun onSignInResult(data: android.content.Intent?): Boolean = runCatching {
-        remember(client.getAuthorizationResultFromIntent(data)); token != null
-    }.getOrDefault(false)
+    /** null when signed in, otherwise why not (shown on screen). */
+    fun onSignInResult(resultCode: Int, data: android.content.Intent?): String? {
+        if (data == null) return if (resultCode == Activity.RESULT_CANCELED) "the Google screen was closed before finishing" else "no answer from Google (code $resultCode)"
+        return runCatching { remember(client.getAuthorizationResultFromIntent(data)); if (token != null) null else "Google returned no access" }
+            .getOrElse { e -> (e as? com.google.android.gms.common.api.ApiException)?.let { "Google error ${it.statusCode}: ${it.message}" } ?: e.message }
+    }
 
     private fun remember(r: AuthorizationResult) { token = r.accessToken; tokenAt = System.currentTimeMillis() }
 
