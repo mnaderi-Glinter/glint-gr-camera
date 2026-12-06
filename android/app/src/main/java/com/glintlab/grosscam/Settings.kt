@@ -14,6 +14,6 @@ class Settings(private val p: SharedPreferences) {
     var zoom: Float get() = p.getFloat("zoom", 3f); set(v) = p.edit().putFloat("zoom", v).apply()
     var layoutJson: String get() = p.getString("layout", TableLayout().toJson())!!; set(v) = p.edit().putString("layout", v).apply()
     var testMode: Boolean get() = p.getBoolean("testMode", false); set(v) = p.edit().putBoolean("testMode", v).apply()
-    var testIds: String get() = p.getString("testIds", "").orEmpty(); set(v) = p.edit().putString("testIds", v).apply()
+    var testIds: String get() = p.getString("testIds", "12345").orEmpty(); set(v) = p.edit().putString("testIds", v).apply()
     fun layout(): TableLayout = runCatching { TableLayout.fromJson(layoutJson) }.getOrElse { TableLayout() }
 }

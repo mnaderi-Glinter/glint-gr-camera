@@ -34,6 +34,7 @@ import com.glintlab.grosscam.core.MatchStatus
 import com.glintlab.grosscam.core.Row
 import com.glintlab.grosscam.core.SampleEntry
 import com.glintlab.grosscam.core.TableLayout
+import com.glintlab.grosscam.core.Voice
 import com.glintlab.grosscam.core.matchSample
 import com.glintlab.grosscam.core.normalize
 import com.glintlab.grosscam.core.normalizeSpoken
@@ -91,14 +92,12 @@ class MainActivity : AppCompatActivity() {
         auth = GoogleAuth(this)
         recorder = Recorder(GoogleRest({ auth.accessToken() }), settings)
         analyzer = Analyzer(this)
-        tts = TextToSpeech(this) { tts.language = Locale.US }
+        tts = TextToSpeech(this) { tts.language = Locale.US; tts.setSpeechRate(0.85f) }
 
         b.project.setText(settings.project)
         b.capture.setOnClickListener { trigger() }
-        b.settings.setOnClickListener { showSettings() }
-        b.retry.setOnClickListener { sendPending() }
-        b.signIn.setOnClickListener { signIn() }
-        b.sayId.setOnClickListener { if (!busy) listen() }
+        b.menu.setOnClickListener { showMenu() }
+        b.voice.setOnClickListener { if (!busy) listen() }
         b.typeId.setOnClickListener { typeId() }
         b.skip.setOnClickListener { waiting?.let { heard(it, "skip") } }
         b.retake.setOnClickListener { waiting?.let { heard(it, "retake") } }
@@ -107,7 +106,7 @@ class MainActivity : AppCompatActivity() {
         if (needed.all { ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED }) startCamera()
         else requestPermissions(needed, 1)
         updatePendingLabel()
-        if (settings.testMode) status("Test mode: using typed sample IDs, nothing is uploaded. No sign-in needed.") else signIn()
+        if (isTest(settings.project)) status("Test mode: using test sample IDs, nothing is uploaded. No sign-in needed.") else signIn()
     }
 
     override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, results: IntArray) {
@@ -129,7 +128,7 @@ class MainActivity : AppCompatActivity() {
     private fun loadStudy(refresh: Boolean = false) {
         val project = settings.project
         if (!PROJECT.matches(project)) return
-        if (settings.testMode) { status("Test mode: using typed sample IDs, nothing is uploaded."); return }
+        if (isTest(project)) { status("Test mode for $project: test sample IDs ${settings.testIds.lines().filter { it.isNotBlank() }.joinToString()}, nothing is uploaded."); return }
         lifecycleScope.launch {
             val s = withContext(Dispatchers.IO) { runCatching { recorder.study(project, refresh) } }
             s.onSuccess {
@@ -224,27 +223,78 @@ class MainActivity : AppCompatActivity() {
             val analysis = a.getOrThrow().let { it.copy(report = listOf(listLine) + it.report) }
             (analysis.annotatedJpeg ?: analysis.previewJpeg)?.let { b.lastImage.setImageBitmap(BitmapFactory.decodeByteArray(it, 0, it.size)) }
             lastReport = analysis.report + matchLine(matchSample(analysis.reads(), entries), entries)
-            val m = decide(analysis, entries, null)
-            if (m != null) save(file, project, analysis, m, null)
+            val said = spokenSampleId.also { spokenSampleId = null }
+            val m = decide(analysis, entries, said)
+            if (m != null) save(file, project, analysis, m, said)
             else {
                 waiting = Waiting(file, project, analysis, entries)
                 busy = false
                 val reason = failureReason(analysis, entries)
                 status(lastReport.joinToString("\n") + "\n\n$reason\nSay the ID, type it, save without an ID, or retake.")
                 showAnswerBar(true)
-                speak("$reason Say the sample I D, or say skip, or retake.") { runOnUiThread { listen() } }
+                prompt("$reason\nPress 🎤 Speak and say the ID, or ⌨ Type ID.")
+                speak("$reason Press speak and say the sample I D, or type it.")
             }
         }
     }
 
     private var lastReport: List<String> = emptyList()
 
+    private var unsent = 0
+    /** Sample ID said before the photo; used for the next capture. */
+    private var spokenSampleId: String? = null
+
+    private fun isTest(project: String) = settings.testMode || project == DEMO_PROJECT
+
+    private fun prompt(text: String) = runOnUiThread { b.prompt.text = text }
+
+    private fun setProject(p: String) = runOnUiThread {
+        b.project.setText(p); settings.project = p
+        prompt("Project $p. Place the sample and press Capture."); speak("Project ${spell(p)}.")
+        loadStudy()
+    }
+
+    /** A voice command when no answer is pending. */
+    private fun command(said: String) {
+        when (val c = Voice.parse(said)) {
+            is Voice.Command.Project -> setProject(c.id)
+            is Voice.Command.Sample -> {
+                spokenSampleId = c.id
+                prompt("Sample ID ${c.id} will be used for the next photo. Press Capture.")
+                speak("Sample ${spell(c.id)}. Press capture.")
+            }
+            Voice.Command.Capture -> capture()
+            else -> { prompt("Heard \"$said\". Say \"project 26-436\", \"sample ID 12345\" or \"capture\"."); speak("Sorry, I didn't understand.") }
+        }
+    }
+
+    /** Project changed while a photo waits for its ID: match the same photo against the new list. */
+    private fun reanalyse(w: Waiting) {
+        busy = true
+        lifecycleScope.launch {
+            val (entries, line) = withContext(Dispatchers.IO) { loadEntries(w.project.let { settings.project }) }
+            busy = false
+            val m = decide(w.analysis, entries, null)
+            if (m != null) save(w.file, settings.project, w.analysis, m, null)
+            else { waiting = Waiting(w.file, settings.project, w.analysis, entries); prompt("$line\nStill no match. Say or type the sample ID.") }
+        }
+    }
+
+    private fun showMenu() {
+        val menu = android.widget.PopupMenu(this, b.menu)
+        menu.menu.add(0, 1, 0, "Settings")
+        menu.menu.add(0, 2, 1, "Sign in to Google")
+        menu.menu.add(0, 3, 2, if (unsent == 0) "No unsent photos" else "Send $unsent unsent photo(s)")
+        menu.setOnMenuItemClickListener { when (it.itemId) { 1 -> showSettings(); 2 -> signIn(); 3 -> sendPending() }; true }
+        menu.show()
+    }
+
     /** One plain sentence on why no ID was matched, for the screen and the voice prompt. */
     private fun failureReason(a: Analyzer.Result, entries: List<SampleEntry>): String {
         val seen = a.objectsSeen.ifBlank { null }
         val text = a.zoneText.values.joinToString(" ").trim()
         return when {
-            entries.isEmpty() && !settings.testMode -> "I can't find a sample list for project ${settings.project}."
+            entries.isEmpty() && !isTest(settings.project) -> "I can't find a sample list for project ${settings.project}."
             entries.isEmpty() -> "There are no test sample I Ds typed in Settings."
             a.annotatedJpeg == null -> "I can't see all four table markers."
             seen == null -> "I don't see anything between the markers."
@@ -273,7 +323,7 @@ class MainActivity : AppCompatActivity() {
 
     /** Sample IDs: typed test IDs in test mode, otherwise the project's sample lists in Drive. Plus a report line. */
     private fun loadEntries(project: String): Pair<List<SampleEntry>, String> {
-        if (settings.testMode) {
+        if (isTest(project)) {
             val ids = settings.testIds.lines().map { it.trim() }.filter { it.isNotEmpty() }.map { SampleEntry(it) }
             return ids to "${if (ids.isEmpty()) "✗" else "✓"} Test mode: ${ids.size} typed sample IDs (nothing uploaded)"
         }
@@ -337,11 +387,12 @@ class MainActivity : AppCompatActivity() {
             match = m, tissue = a.tissue, objectsSeen = a.objectsSeen, dateTime = when_, project = project, operator = settings.operator,
             extraFlags = a.flags.filter { it !in a.tissue?.flags.orEmpty() } + listOfNotNull(m.detail.ifBlank { null }),
         )
-        if (settings.testMode) {
+        if (isTest(project)) {
             busy = false
             file.delete(); sidecar(file).delete(); updatePendingLabel()
             status((lastReport + "Result: ${m.sampleId.ifBlank { "no ID" }} [${m.status}]").joinToString("\n") + "\n\nTest mode: nothing uploaded.")
-            speak("Test. ${spell(m.sampleId.ifBlank { "no I D" })}.")
+            prompt(if (m.sampleId.isBlank()) "Saved with no ID (test)." else "Sample recognised: ${m.sampleId}")
+            speak(if (m.sampleId.isBlank()) "Saved with no I D." else "Sample recognised as ${spell(m.sampleId)}.")
             return
         }
         lifecycleScope.launch {
@@ -352,6 +403,7 @@ class MainActivity : AppCompatActivity() {
                 val piece = a.tissue?.pieces?.maxByOrNull { it.areaMm2 }
                 val size = piece?.let { ". Tissue %.0f by %.0f millimetres".format(it.lengthMm, it.widthMm) }.orEmpty()
                 val id = m.sampleId.ifBlank { "no I D" }
+                prompt("Saved #$n: $id")
                 status("Saved #$n  $id  [${m.status}]\n\n" + lastReport.joinToString("\n") + "\n\n" + describe(a))
                 speak("Saved number $n. ${spell(id)}$size.")
             }.onFailure { e ->
@@ -390,7 +442,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun updatePendingLabel() {
         val n = pendingDir.listFiles { x -> x.name.endsWith(".jpg") }?.size ?: 0
-        b.retry.text = if (n == 0) "Send pending" else "Send pending ($n)"
+        unsent = n
     }
 
     // ---------- Voice ----------
@@ -409,21 +461,21 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun listen() {
-        val w = waiting ?: return
+        val w = waiting
         if (!SpeechRecognizer.isRecognitionAvailable(this)) { status("Speech recognition not available on this phone."); return }
         busy = true
-        status("Listening… say the sample ID, \"skip\", or \"retake\".")
+        prompt(if (w != null) "🎤 Listening… say the sample ID, \"skip\" or \"retake\"" else "🎤 Listening… say \"project 26-436\", \"sample ID 12345\" or \"capture\"")
         val rec = SpeechRecognizer.createSpeechRecognizer(this)
         rec.setRecognitionListener(object : RecognitionListener {
             override fun onResults(results: Bundle) {
                 val said = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
                 rec.destroy(); busy = false
-                heard(w, said)
+                if (w != null) heard(w, said) else command(said)
             }
             override fun onError(error: Int) {
                 rec.destroy(); busy = false
-                status("Didn't catch that. Press the button to answer again.")
-                speak("Sorry, I didn't catch that. Press the button and try again.")
+                prompt("Didn't catch that. Press 🎤 Speak and try again.")
+                speak("Sorry, I didn't catch that.")
             }
             override fun onReadyForSpeech(params: Bundle?) {}
             override fun onBeginningOfSpeech() {}
@@ -449,7 +501,9 @@ class MainActivity : AppCompatActivity() {
             word in setOf("skip", "save", "no id", "no i d", "unknown") ->
                 save(w.file, w.project, w.analysis, MatchResult(MatchStatus.UNMATCHED, detail = "saved without an ID"), null)
             else -> {
-                val d = normalizeSpoken(said)
+                val cmd = Voice.parse(said)
+                if (cmd is Voice.Command.Project) { setProject(cmd.id); reanalyse(w); return }
+                val d = (cmd as? Voice.Command.Sample)?.id ?: normalizeSpoken(said)
                 w.attempts++
                 val m = decide(w.analysis, w.entries, d)
                 when {
@@ -457,7 +511,7 @@ class MainActivity : AppCompatActivity() {
                     w.attempts >= 2 -> save(w.file, w.project, w.analysis,
                         MatchResult(MatchStatus.UNMATCHED, d, "dictated", detail = "dictated ID not in sample list"), d)
                     else -> {
-                        status("Heard \"$d\": not in the sample list. Press the button to try again.")
+                        prompt("Heard \"$d\": not in the sample list. Press 🎤 Speak to try again, or ⌨ Type ID.")
                         speak("I heard ${spell(d)}. That is not in the sample list. Say it again, or say skip.") { runOnUiThread { listen() } }
                     }
                 }
@@ -511,5 +565,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun status(text: String) = runOnUiThread { b.status.text = text }
 
-    companion object { private val PROJECT = Regex("""^\d{2}-\d{3}$""") }
+    companion object {
+        private val PROJECT = Regex("""^\d{2}-\d{3}$""")
+        /** Built-in test project: sample IDs come from Settings > test IDs (default 12345), nothing is uploaded. */
+        const val DEMO_PROJECT = "22-222"
+    }
 }
