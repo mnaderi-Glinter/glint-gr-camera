@@ -39,10 +39,11 @@ The camera uses 3x zoom by default so the work area fills the frame at ~1 m.
 
 - Images: Lab shared drive / `Grossing-Accessioning Images` / `<project>` / `<capture #>_<sample ID>` /
   `0007_26-341-98787_overview.jpg`, `_workarea.jpg`, `_annotated.jpg`. Unmatched: `0007_UNMATCHED`.
-- Rows: the study's Google Sheet in the sample-lists folder (name contains the project ID).
-  Sample IDs come from its **Glint IDs** tab (column A = Glint ID, further columns = aliases).
-  Rows are appended to its **Grossing** tab (created if missing). No study Google Sheet:
-  rows go to `Grossing log <project>` in the project's image folder.
+- Sample IDs: read from every sample list for the project (Google Sheet or .xlsx whose name
+  contains the project ID, in the sample-lists folder). Lists are only read, never changed. Any
+  layout: the app finds the header row and ID columns; Glint IDs and Epredia strings
+  (`$26-436 TYR!@G1-58_L`) are used when present, otherwise animal/sample IDs (+ tissue).
+- Rows: `Grossing log <project>` Google Sheet in the project's image folder, tab **Grossing**.
 
 Grossing tab: A capture #, B cassette text, C slide text, D container text, E barcode,
 F dictated ID, G sample ID, H match status, I ID source, J-L tissue length / width (largest piece)
@@ -61,7 +62,8 @@ S date/time, T project, U operator, V flags.
 ### Phone
 - Download the APK from the latest CI run (Actions > `glint-grossing-cam-debug-apk`), install
   it (allow "install unknown apps").
-- Open the app, sign in with a glintlab.com Google account that can edit the Lab shared drive.
+- Open the app and sign in as the lab account (scientist@glintlab.com). It needs edit access
+  (Content manager) to the Lab shared drive. Sign in again from the app if Google asks.
 - Enter the project ID (e.g. 26-436). Settings: operator initials, zoom, layout.
 - Pair a Bluetooth camera shutter or foot pedal: any volume, Enter, Space or Camera key takes a
   photo; when the app is waiting for a spoken ID, a press starts listening again.
@@ -78,5 +80,5 @@ S date/time, T project, U operator, V flags.
 ## Not done yet
 
 - Not yet tested on real photos from the table; thresholds and zoom will need tuning.
-- Many study sample lists are .xlsx; the app needs a Google Sheet with a **Glint IDs** tab.
+- Sample-list reading is heuristic; check the loaded ID count shown after choosing a project.
 - No hands-free "capture" voice command or automatic trigger yet; button or pedal only.

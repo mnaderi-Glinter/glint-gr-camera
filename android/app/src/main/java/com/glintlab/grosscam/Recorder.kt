@@ -7,25 +7,25 @@ import com.glintlab.grosscam.core.SampleEntry
 /**
  * Writes one capture to Google Drive and the study sheet, as the signed-in user:
  *   <root>/<project>/<capture#>_<sampleID>/<capture#>_<sampleID>_overview.jpg, ..._workarea.jpg, ..._annotated.jpg
- *   study sheet (in the sample-lists folder, name contains the project ID) > tab "Grossing", one row per capture.
- * If no study Google Sheet exists, a "Grossing log <project>" sheet is created in the project folder.
+ *   "Grossing log <project>" Google Sheet in the project folder > tab "Grossing", one row per capture.
+ * Sample IDs come from the project's sample lists (any layout, Google Sheet or .xlsx), read-only.
  */
 class Recorder(private val g: GoogleRest, private val settings: Settings) {
 
-    data class Study(val projectFolderId: String, val sheetId: String, val sheetIsStudy: Boolean, val entries: List<SampleEntry>)
+    data class Study(val projectFolderId: String, val sheetId: String, val entries: List<SampleEntry>, val listFiles: List<String>)
 
     private val studies = mutableMapOf<String, Study>()
 
-    /** Cached per project; pass refresh = true to re-read the sample list. Blocking. */
+    /** Cached per project; pass refresh = true to re-read the sample lists. Blocking.
+     *  Sample lists are only read (Sheets exported, .xlsx downloaded), never changed. */
     @Synchronized
     fun study(project: String, refresh: Boolean = false): Study {
         if (!refresh) studies[project]?.let { return it }
         val folder = g.getOrCreateFolder(settings.rootFolderId, project)
-        val studySheet = g.findStudySheet(settings.listsFolderId, project, settings.idsTab)
-        val sheetId = studySheet ?: g.createSheet(folder.id, "Grossing log $project")
-        val entries = studySheet?.let { g.readEntries(it, settings.idsTab) }.orEmpty()
+        val (entries, files) = g.readSampleLists(settings.listsFolderId, project)
+        val sheetId = g.createSheet(folder.id, "Grossing log $project")
         g.ensureTab(sheetId, settings.grossingTab, Row.HEADER)
-        return Study(folder.id, sheetId, studySheet != null, entries).also { studies[project] = it }
+        return Study(folder.id, sheetId, entries, files).also { studies[project] = it }
     }
 
     /** Uploads the images and appends the row. Returns the capture number. Blocking. */
@@ -38,7 +38,7 @@ class Recorder(private val g: GoogleRest, private val settings: Settings) {
         val overview = g.upload(folder.id, "${prefix}_overview.jpg", overviewJpeg)
         val tissue = a.tissueJpeg?.let { g.upload(folder.id, "${prefix}_workarea.jpg", it) }
         val annotated = a.annotatedJpeg?.let { g.upload(folder.id, "${prefix}_annotated.jpg", it) }
-        val flags = base.extraFlags + (if (s.entries.isEmpty()) listOf("no sample list (tab '${settings.idsTab}') for $project") else emptyList())
+        val flags = base.extraFlags + (if (s.entries.isEmpty()) listOf("no sample IDs found in sample lists for $project") else emptyList())
         val row = base.copy(
             captureNumber = n, folderLink = folder.link, overviewLink = overview.link,
             tissueLink = tissue?.link.orEmpty(), annotatedLink = annotated?.link.orEmpty(), extraFlags = flags,

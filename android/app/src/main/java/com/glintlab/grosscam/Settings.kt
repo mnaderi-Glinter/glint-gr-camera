@@ -10,7 +10,6 @@ class Settings(private val p: SharedPreferences) {
     var rootFolderId: String get() = p.getString("root", "1JPcfZ8YGP9qNB8yVvB0U_0oGhTU7LZgv")!!; set(v) = p.edit().putString("root", v).apply()
     /** Lab shared drive > sample lists */
     var listsFolderId: String get() = p.getString("lists", "17itc0KuyfmCuIUQIPwROPCUthoUq2_io")!!; set(v) = p.edit().putString("lists", v).apply()
-    var idsTab: String get() = p.getString("idsTab", "Glint IDs")!!; set(v) = p.edit().putString("idsTab", v).apply()
     var grossingTab: String get() = p.getString("grossingTab", "Grossing")!!; set(v) = p.edit().putString("grossingTab", v).apply()
     var zoom: Float get() = p.getFloat("zoom", 3f); set(v) = p.edit().putFloat("zoom", v).apply()
     var layoutJson: String get() = p.getString("layout", TableLayout().toJson())!!; set(v) = p.edit().putString("layout", v).apply()

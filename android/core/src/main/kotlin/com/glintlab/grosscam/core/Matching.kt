@@ -85,7 +85,8 @@ private fun candidatesFor(text: String, source: String, entries: List<SampleEntr
     val fuzzy = mutableListOf<Candidate>()
     for (e in entries) {
         val keys = e.keys()
-        val hit = keys.firstOrNull { "-$it-" in padded }
+        // Keys under 3 characters (bare animal numbers) only count when they are the whole text.
+        val hit = keys.firstOrNull { if (it.length < 3) norm == it else "-$it-" in padded }
         if (hit != null) {
             exact += hit.length to Candidate(e.sampleId, source, 100.0, text)
             continue
@@ -94,7 +95,7 @@ private fun candidatesFor(text: String, source: String, entries: List<SampleEntr
             fuzzy += Candidate(e.sampleId, source, 95.0, text)
             continue
         }
-        val best = keys.maxOf { k -> if (k.length <= norm.length) partialRatio(k, norm) else ratio(k, norm) }
+        val best = keys.filter { it.length >= 4 }.maxOfOrNull { k -> if (k.length <= norm.length) partialRatio(k, norm) else ratio(k, norm) } ?: 0.0
         if (best >= fuzzyMin) fuzzy += Candidate(e.sampleId, source, best, text)
     }
     if (exact.isNotEmpty()) {

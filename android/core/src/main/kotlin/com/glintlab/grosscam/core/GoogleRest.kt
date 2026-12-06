@@ -26,11 +26,12 @@ class GoogleRest(
     private val sheetsBase: String = "https://sheets.googleapis.com",
 ) {
     class HttpError(val code: Int, body: String) : IOException("HTTP $code: ${body.take(300)}")
-    data class DriveFile(val id: String, val name: String, val link: String)
+    data class DriveFile(val id: String, val name: String, val link: String, val mimeType: String = "")
 
     companion object {
         const val FOLDER = "application/vnd.google-apps.folder"
         const val SHEET = "application/vnd.google-apps.spreadsheet"
+        const val XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         private val JSON = "application/json; charset=utf-8".toMediaType()
         fun q(s: String) = s.replace("\\", "\\\\").replace("'", "\\'")
         private fun projectRegex(project: String) = Regex("(^|[^0-9])${Regex.escape(project)}([^0-9]|$)")
@@ -62,12 +63,12 @@ class GoogleRest(
                 .addQueryParameter("includeItemsFromAllDrives", "true")
                 .addQueryParameter("corpora", "allDrives")
                 .addQueryParameter("pageSize", "200")
-                .addQueryParameter("fields", "nextPageToken,files(id,name,webViewLink)")
+                .addQueryParameter("fields", "nextPageToken,files(id,name,webViewLink,mimeType)")
                 .apply { page?.let { addQueryParameter("pageToken", it) } }.build()
             val res = get(url)
             val files = res.optJSONArray("files") ?: JSONArray()
             for (i in 0 until files.length()) files.getJSONObject(i).let {
-                out += DriveFile(it.getString("id"), it.getString("name"), it.optString("webViewLink"))
+                out += DriveFile(it.getString("id"), it.getString("name"), it.optString("webViewLink"), it.optString("mimeType"))
             }
             page = res.optString("nextPageToken").ifBlank { null }
         } while (page != null)
@@ -93,6 +94,38 @@ class GoogleRest(
             .addQueryParameter("fields", "id,name,webViewLink").build()
         val f = post(url, body)
         return DriveFile(f.getString("id"), f.getString("name"), f.optString("webViewLink"))
+    }
+
+    /** File bytes; a Google Sheet is exported as .xlsx (read-only: the list itself is never changed). */
+    fun download(f: DriveFile): ByteArray {
+        val url = if (f.mimeType == SHEET)
+            "$driveBase/drive/v3/files/${f.id}/export".toHttpUrl().newBuilder().addQueryParameter("mimeType", XLSX).build()
+        else drive("drive/v3/files/${f.id}").addQueryParameter("alt", "media").build()
+        val r = Request.Builder().url(url).get().header("Authorization", "Bearer ${token()}").build()
+        http.newCall(r).execute().use { resp ->
+            if (!resp.isSuccessful) throw HttpError(resp.code, resp.body?.string().orEmpty())
+            return resp.body!!.bytes()
+        }
+    }
+
+    /** Sample lists for a project: Google Sheets and .xlsx files whose name contains the project ID,
+     *  in the lists folder or in a sub-folder named for the project. */
+    fun sampleListFiles(listsFolderId: String, project: String): List<DriveFile> {
+        val re = projectRegex(project)
+        val types = "(mimeType = '$SHEET' or mimeType = '$XLSX')"
+        val direct = list("'${q(listsFolderId)}' in parents and $types and name contains '${q(project)}' and trashed = false")
+            .filter { re.containsMatchIn(it.name) }
+        val nested = list("'${q(listsFolderId)}' in parents and mimeType = '$FOLDER' and name contains '${q(project)}' and trashed = false")
+            .filter { re.containsMatchIn(it.name) }
+            .flatMap { list("'${q(it.id)}' in parents and $types and trashed = false") }
+        return (direct + nested).distinctBy { it.id }
+    }
+
+    /** Sample entries from every list file for the project. */
+    fun readSampleLists(listsFolderId: String, project: String): Pair<List<SampleEntry>, List<String>> {
+        val files = sampleListFiles(listsFolderId, project)
+        val tabs = files.flatMap { f -> runCatching { Xlsx.read(download(f)) }.getOrDefault(emptyList()) }
+        return SampleLists.entries(tabs, project) to files.map { it.name }
     }
 
     fun rename(fileId: String, name: String) {

@@ -128,8 +128,8 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             val s = withContext(Dispatchers.IO) { runCatching { recorder.study(project, refresh) } }
             s.onSuccess {
-                status("Project $project: ${it.entries.size} sample IDs loaded" +
-                    if (it.sheetIsStudy) "." else ".\nNo study Google Sheet found; logging to \"Grossing log $project\".")
+                status("Project $project: ${it.entries.size} sample IDs from " +
+                    (if (it.listFiles.isEmpty()) "no sample list found." else it.listFiles.joinToString()))
             }.onFailure { status("Could not open project $project in Drive: ${it.message}") }
         }
     }
@@ -408,7 +408,6 @@ class MainActivity : AppCompatActivity() {
         val zoom = field(settings.zoom.toString())
         val root = field(settings.rootFolderId)
         val lists = field(settings.listsFolderId)
-        val idsTab = field(settings.idsTab)
         val tab = field(settings.grossingTab)
         val layout = field(settings.layoutJson, multi = true)
         val box = LinearLayout(this).apply {
@@ -416,7 +415,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(48, 12, 48, 0)
             listOf("Operator initials" to op, "Camera zoom (3 = about 50 × 37 cm at 1 m)" to zoom,
                 "Images folder ID (Grossing-Accessioning Images)" to root, "Sample lists folder ID" to lists,
-                "Sample ID tab in study sheet" to idsTab, "Grossing tab name" to tab, "Marker layout (mm)" to layout,
+"Grossing tab name" to tab, "Marker layout (mm)" to layout,
             ).forEach { (t, v) -> addView(label(t)); addView(v) }
         }
         AlertDialog.Builder(this).setTitle("Settings").setView(android.widget.ScrollView(this).apply { addView(box) })
@@ -425,7 +424,6 @@ class MainActivity : AppCompatActivity() {
                 zoom.text.toString().toFloatOrNull()?.let { settings.zoom = it; camera?.cameraControl?.setZoomRatio(it) }
                 settings.rootFolderId = root.text.toString().trim()
                 settings.listsFolderId = lists.text.toString().trim()
-                settings.idsTab = idsTab.text.toString().trim()
                 settings.grossingTab = tab.text.toString().trim()
                 runCatching { TableLayout.fromJson(layout.text.toString()) }
                     .onSuccess { settings.layoutJson = it.toJson() }
