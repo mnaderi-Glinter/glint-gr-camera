@@ -8,38 +8,83 @@
         android:id="@+id/preview"
         android:layout_width="0dp"
         android:layout_height="match_parent"
-        android:layout_weight="2" />
+        android:layout_weight="1.6" />
 
     <LinearLayout
         android:layout_width="0dp"
         android:layout_height="match_parent"
         android:layout_weight="1"
         android:orientation="vertical"
-        android:padding="16dp">
+        android:padding="12dp">
 
-        <EditText
-            android:id="@+id/project"
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:hint="Project ID (e.g. 26-436)"
-            android:inputType="text"
-            android:textSize="28sp" />
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <EditText
+                android:id="@+id/project"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:hint="Project (e.g. 26-436)"
+                android:inputType="text"
+                android:textSize="26sp" />
+
+            <!-- Admin menu: settings, sign-in, unsent photos. Operators don't need it. -->
+            <Button
+                android:id="@+id/menu"
+                style="?android:attr/borderlessButtonStyle"
+                android:layout_width="56dp"
+                android:layout_height="56dp"
+                android:contentDescription="Menu"
+                android:text="⋮"
+                android:textSize="26sp" />
+        </LinearLayout>
+
+        <!-- Big prompt: what the app needs from the operator right now. -->
+        <TextView
+            android:id="@+id/prompt"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingTop="6dp"
+            android:text="Place the sample and press Capture."
+            android:textSize="22sp"
+            android:textStyle="bold" />
 
         <TextView
             android:id="@+id/status"
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1"
-            android:paddingTop="12dp"
-            android:text="Press the button to capture."
-            android:textSize="22sp" />
+            android:paddingTop="6dp"
+            android:scrollbars="vertical"
+            android:textSize="15sp" />
 
-        <Button
-            android:id="@+id/capture"
+        <ImageView
+            android:id="@+id/lastImage"
             android:layout_width="match_parent"
-            android:layout_height="96dp"
-            android:text="Capture"
-            android:textSize="26sp" />
+            android:layout_height="0dp"
+            android:layout_weight="0.8"
+            android:adjustViewBounds="true"
+            android:contentDescription="Last photo"
+            android:scaleType="fitCenter" />
+
+        <LinearLayout
+            android:id="@+id/answerBar"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:visibility="gone">
+
+            <Button android:id="@+id/typeId" android:layout_width="0dp" android:layout_height="64dp"
+                android:layout_weight="1" android:text="⌨ Type ID" android:textSize="17sp" />
+            <Button android:id="@+id/skip" android:layout_width="0dp" android:layout_height="64dp"
+                android:layout_weight="1" android:text="Save, no ID" android:textSize="15sp" />
+            <Button android:id="@+id/retake" android:layout_width="0dp" android:layout_height="64dp"
+                android:layout_weight="1" android:text="Retake" android:textSize="17sp" />
+        </LinearLayout>
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -47,18 +92,20 @@
             android:orientation="horizontal">
 
             <Button
-                android:id="@+id/retry"
+                android:id="@+id/capture"
                 android:layout_width="0dp"
-                android:layout_height="wrap_content"
+                android:layout_height="96dp"
                 android:layout_weight="1"
-                android:text="Send pending" />
+                android:text="📷  Capture"
+                android:textSize="24sp" />
 
             <Button
-                android:id="@+id/settings"
+                android:id="@+id/voice"
                 android:layout_width="0dp"
-                android:layout_height="wrap_content"
+                android:layout_height="96dp"
                 android:layout_weight="1"
-                android:text="Settings" />
+                android:text="🎤  Speak"
+                android:textSize="24sp" />
         </LinearLayout>
     </LinearLayout>
 </LinearLayout>

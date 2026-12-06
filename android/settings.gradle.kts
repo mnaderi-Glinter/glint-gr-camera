@@ -6,4 +6,4 @@ dependencyResolutionManagement {
     repositories { google(); mavenCentral() }
 }
 rootProject.name = "GlintGrossCam"
-include(":app")
+include(":app", ":core")
