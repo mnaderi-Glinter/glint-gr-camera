@@ -45,7 +45,8 @@ data class MeasureParams(
 object Measure {
     private val markerIds = intArrayOf(0, 1, 2, 3)
 
-    fun findCalibration(gray: Mat, layout: TableLayout): Calibration? {
+    /** Centres of the table markers found in the photo, by marker id. */
+    fun detectMarkers(gray: Mat): Map<Int, Point> {
         val detector = ArucoDetector(
             Objdetect.getPredefinedDictionary(Objdetect.DICT_4X4_50),
             DetectorParameters().apply { set_cornerRefinementMethod(Objdetect.CORNER_REFINE_SUBPIX) },
@@ -53,7 +54,6 @@ object Measure {
         val corners = ArrayList<Mat>()
         val ids = Mat()
         detector.detectMarkers(gray, corners, ids)
-        if (ids.empty()) return null
         val centres = HashMap<Int, Point>()
         for (i in 0 until ids.rows()) {
             val c = corners[i]
@@ -61,6 +61,12 @@ object Measure {
             for (k in 0 until 4) { val p = c.get(0, k); sx += p[0]; sy += p[1] }
             centres[ids.get(i, 0)[0].toInt()] = Point(sx / 4, sy / 4)
         }
+        return centres
+    }
+
+    fun findCalibration(gray: Mat, layout: TableLayout): Calibration? = calibrate(detectMarkers(gray), layout)
+
+    fun calibrate(centres: Map<Int, Point>, layout: TableLayout): Calibration? {
         if (markerIds.any { it !in centres }) return null
 
         val w = layout.markerW; val h = layout.markerH

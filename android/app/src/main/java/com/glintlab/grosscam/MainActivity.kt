@@ -125,6 +125,7 @@ class MainActivity : AppCompatActivity() {
     private fun loadStudy(refresh: Boolean = false) {
         val project = settings.project
         if (!PROJECT.matches(project)) return
+        if (settings.testMode) { status("Test mode: using typed sample IDs, nothing is uploaded."); return }
         lifecycleScope.launch {
             val s = withContext(Dispatchers.IO) { runCatching { recorder.study(project, refresh) } }
             s.onSuccess {
@@ -213,22 +214,44 @@ class MainActivity : AppCompatActivity() {
         status("Reading labels and measuring…")
         updatePendingLabel()
         lifecycleScope.launch {
-            val entries = withContext(Dispatchers.IO) {
-                runCatching { recorder.study(project).entries }.getOrDefault(emptyList())
-            }
+            val (entries, listLine) = withContext(Dispatchers.IO) { loadEntries(project) }
             val a = withContext(Dispatchers.Default) { runCatching { analyzer.analyze(file, settings.layout(), entries) } }
             a.onFailure { busy = false; status("Analysis failed: ${it.message}\nPhoto kept on phone."); speak("Analysis failed."); return@launch }
-            val analysis = a.getOrThrow()
-            analysis.annotatedJpeg?.let { b.lastImage.setImageBitmap(BitmapFactory.decodeByteArray(it, 0, it.size)) }
+            val analysis = a.getOrThrow().let { it.copy(report = listOf(listLine) + it.report) }
+            (analysis.annotatedJpeg ?: analysis.previewJpeg)?.let { b.lastImage.setImageBitmap(BitmapFactory.decodeByteArray(it, 0, it.size)) }
+            lastReport = analysis.report + matchLine(matchSample(analysis.reads(), entries), entries)
             val m = decide(analysis, entries, null)
             if (m != null) save(file, project, analysis, m, null)
             else {
                 waiting = Waiting(file, project, analysis, entries)
                 busy = false
-                status(describe(analysis) + "\n\nNo matching sample ID. Press the button and say the ID, \"skip\", or \"retake\".")
+                status(lastReport.joinToString("\n") + "\n\nNo matching sample ID. Press the button and say the ID, \"skip\", or \"retake\".")
                 speak("I can't find a matching sample I D. Say the sample I D, or say skip, or retake.") { runOnUiThread { listen() } }
             }
         }
+    }
+
+    private var lastReport: List<String> = emptyList()
+
+    /** Sample IDs: typed test IDs in test mode, otherwise the project's sample lists in Drive. Plus a report line. */
+    private fun loadEntries(project: String): Pair<List<SampleEntry>, String> {
+        if (settings.testMode) {
+            val ids = settings.testIds.lines().map { it.trim() }.filter { it.isNotEmpty() }.map { SampleEntry(it) }
+            return ids to "${if (ids.isEmpty()) "✗" else "✓"} Test mode: ${ids.size} typed sample IDs (nothing uploaded)"
+        }
+        return runCatching { recorder.study(project) }.fold(
+            { s -> s.entries to (if (s.entries.isEmpty()) "✗ Sample list: no IDs found for $project" +
+                    (if (s.listFiles.isEmpty()) " (no list file named $project)" else " in ${s.listFiles.joinToString()}")
+                else "✓ Sample list: ${s.entries.size} IDs from ${s.listFiles.joinToString()}") },
+            { e -> emptyList<SampleEntry>() to "✗ Sample list not loaded: ${e.message}" },
+        )
+    }
+
+    private fun matchLine(m: MatchResult, entries: List<SampleEntry>): String = when {
+        entries.isEmpty() -> "✗ Match: no sample IDs to match against"
+        m.status == MatchStatus.MATCHED || m.status == MatchStatus.FUZZY -> "✓ Match: ${m.sampleId} (${m.status.name.lowercase()}, from ${m.source})"
+        m.status == MatchStatus.UNMATCHED -> "✗ Match: text read doesn't match any of the ${entries.size} IDs"
+        else -> "✗ Match: ${m.status.name.lowercase()}: ${m.detail} ${m.alternatives.joinToString()}"
     }
 
     /** A result good enough to save without asking, or null to ask by voice. */
@@ -275,6 +298,13 @@ class MainActivity : AppCompatActivity() {
             match = m, tissue = a.tissue, objectsSeen = a.objectsSeen, dateTime = when_, project = project, operator = settings.operator,
             extraFlags = a.flags.filter { it !in a.tissue?.flags.orEmpty() } + listOfNotNull(m.detail.ifBlank { null }),
         )
+        if (settings.testMode) {
+            busy = false
+            file.delete(); sidecar(file).delete(); updatePendingLabel()
+            status((lastReport + "Result: ${m.sampleId.ifBlank { "no ID" }} [${m.status}]").joinToString("\n") + "\n\nTest mode: nothing uploaded.")
+            speak("Test. ${spell(m.sampleId.ifBlank { "no I D" })}.")
+            return
+        }
         lifecycleScope.launch {
             val r = withContext(Dispatchers.IO) { runCatching { recorder.record(project, file.readBytes(), a, capture) } }
             busy = false
@@ -283,7 +313,7 @@ class MainActivity : AppCompatActivity() {
                 val piece = a.tissue?.pieces?.maxByOrNull { it.areaMm2 }
                 val size = piece?.let { ". Tissue %.0f by %.0f millimetres".format(it.lengthMm, it.widthMm) }.orEmpty()
                 val id = m.sampleId.ifBlank { "no I D" }
-                status("Saved #$n  $id  [${m.status}]\n\n" + describe(a))
+                status("Saved #$n  $id  [${m.status}]\n\n" + lastReport.joinToString("\n") + "\n\n" + describe(a))
                 speak("Saved number $n. ${spell(id)}$size.")
             }.onFailure { e ->
                 if (dictated != null) sidecar(file).writeText(dictated)
@@ -410,6 +440,8 @@ class MainActivity : AppCompatActivity() {
         val lists = field(settings.listsFolderId)
         val tab = field(settings.grossingTab)
         val layout = field(settings.layoutJson, multi = true)
+        val test = android.widget.CheckBox(this).apply { text = "Test mode: use the IDs below, upload nothing"; isChecked = settings.testMode }
+        val testIds = field(settings.testIds, multi = true).apply { hint = "One sample ID per line" }
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(48, 12, 48, 0)
@@ -417,10 +449,13 @@ class MainActivity : AppCompatActivity() {
                 "Images folder ID (Grossing-Accessioning Images)" to root, "Sample lists folder ID" to lists,
 "Grossing tab name" to tab, "Marker layout (mm)" to layout,
             ).forEach { (t, v) -> addView(label(t)); addView(v) }
+            addView(label("Testing")); addView(test); addView(testIds)
         }
         AlertDialog.Builder(this).setTitle("Settings").setView(android.widget.ScrollView(this).apply { addView(box) })
             .setPositiveButton("Save") { _, _ ->
                 settings.operator = op.text.toString().trim()
+                settings.testMode = test.isChecked
+                settings.testIds = testIds.text.toString()
                 zoom.text.toString().toFloatOrNull()?.let { settings.zoom = it; camera?.cameraControl?.setZoomRatio(it) }
                 settings.rootFolderId = root.text.toString().trim()
                 settings.listsFolderId = lists.text.toString().trim()

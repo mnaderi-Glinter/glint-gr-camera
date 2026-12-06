@@ -42,6 +42,10 @@ class Analyzer(private val context: Context) {
         val flags: List<String>,
         /** e.g. "2 tissue, 1 cassette, 1 slide" */
         val objectsSeen: String = "",
+        /** One line per step (markers, objects, text, barcodes), starting with ✓ or ✗, for the screen. */
+        val report: List<String> = emptyList(),
+        /** Small preview for the screen when there is no annotated image. */
+        val previewJpeg: ByteArray? = null,
     ) {
         /** Reads for matching, keyed by source name (see SOURCE_TRUST). */
         fun reads(dictated: String? = null): Map<String, List<String>> = buildMap {
@@ -65,20 +69,32 @@ class Analyzer(private val context: Context) {
         }.onFailure { flags += "barcode read failed" }
 
         val bgr = Imgcodecs.imread(jpeg.absolutePath)   // applies EXIF rotation
+        val report = mutableListOf<String>()
+        report += "${if (bgr.empty()) "✗" else "✓"} Photo ${bgr.cols()} × ${bgr.rows()} px"
         try {
             val gray = Mat().also { Imgproc.cvtColor(bgr, it, Imgproc.COLOR_BGR2GRAY) }
-            val cal = Measure.findCalibration(gray, layout)
+            val markers = Measure.detectMarkers(gray)
             gray.release()
+            val cal = Measure.calibrate(markers, layout)
+            val known = markers.keys.filter { it in 0..3 }.sorted()
             if (cal == null) {
+                report += "✗ Markers: found ${known.size} of 4" + (if (known.isEmpty()) "" else " (${known.joinToString()})") +
+                    ". No measuring; reading text from the whole photo."
                 flags += "table markers not found: no measurement"
-                val text = readText(downscale(bgr, 4000.0), entries, "container")
-                return Result(mapOf("container" to text), barcodes.toList(), null, null, null, flags)
+                val small = downscale(bgr, 4000.0)
+                val text = readText(small, entries, "container")
+                report += textLine("Text in whole photo", text)
+                report += barcodeLine(barcodes)
+                val preview = jpegBytes(downscale(bgr, 1600.0), 80)
+                return Result(mapOf("container" to text), barcodes.toList(), null, null, null, flags, "", report, preview)
             }
+            report += "✓ Markers: all 4" + if (cal.reprojectionErrorMm > 2.0) " (fit %.1f mm: check they are flat)".format(cal.reprojectionErrorMm) else ""
             if (cal.reprojectionErrorMm > 2.0) flags += "marker fit %.1f mm: check markers".format(cal.reprojectionErrorMm)
             // One work zone: find every object, then read text on each one at higher resolution.
             val work = Measure.warpZone(bgr, cal, layout.workArea(), layout.pxPerMm)
             val found = Scene.find(work, layout)
             val texts = linkedMapOf("cassette" to mutableListOf<String>(), "slide" to mutableListOf(), "container" to mutableListOf())
+            val unread = mutableListOf<String>()
             // Labels first, then the largest tissue-like blobs (a blob with printed text is a label, not tissue).
             val ocrSet = found.objects.filter { it.kind != Kind.GLOVE && it.kind != Kind.INSTRUMENT }
                 .sortedWith(compareBy<com.glintlab.grosscam.core.SceneObject> { it.kind == Kind.TISSUE }.thenByDescending { it.areaMm2 })
@@ -96,25 +112,42 @@ class Analyzer(private val context: Context) {
                 val isLabel = text.count { it.isLetterOrDigit() } >= 3 && text.any { it.isDigit() }
                 val obj = if (isLabel) Scene.withText(o) else o
                 when (obj.kind) {
-                    Kind.CASSETTE -> if (isLabel) texts.getValue("cassette") += text
-                    Kind.SLIDE -> if (isLabel) texts.getValue("slide") += text
+                    Kind.CASSETTE -> if (isLabel) texts.getValue("cassette") += text else unread += "cassette"
+                    Kind.SLIDE -> if (isLabel) texts.getValue("slide") += text else unread += "slide"
                     Kind.CONTAINER, Kind.OTHER -> if (isLabel) texts.getValue("container") += text
                     else -> {}
                 }
                 obj
             }
+            val counts = objects.groupingBy { it.kind }.eachCount().entries.joinToString { "${it.value} ${it.key.name.lowercase()}" }
+            report += (if (objects.isEmpty()) "✗ Objects: none found between the markers" else "✓ Objects: $counts")
+            for ((k, v) in texts) if (v.isNotEmpty()) report += textLine("Text on $k", v.joinToString(" | "))
+            if (unread.isNotEmpty()) report += "✗ No readable text on: ${unread.joinToString()} (too small, blurred, glare, or facing away?)"
+            // Nothing read on any object: try the whole work area once, in case a label wasn't picked out as an object.
+            if (texts.values.all { it.isEmpty() }) {
+                val wide = Measure.warpZone(bgr, cal, layout.workArea(), 8.0)
+                val t = readText(wide, entries, "container"); wide.release()
+                report += textLine("Text anywhere in the work area", t)
+                if (t.isNotBlank()) texts.getValue("container") += t
+            }
+            report += barcodeLine(barcodes)
             val scene = SceneResult(objects, found.flags)
             val tissue = scene.tissue()
             val annotated = Scene.annotate(work, scene)
-            val counts = objects.groupingBy { it.kind }.eachCount().entries.joinToString { "${it.value} ${it.key.name.lowercase()}" }
             val result = Result(texts.mapValues { it.value.joinToString(" | ") }, barcodes.toList(), tissue, jpegBytes(work),
-                jpegBytes(annotated), flags + tissue.flags, counts)
+                jpegBytes(annotated), flags + tissue.flags, counts, report)
             work.release(); annotated.release()
             return result
         } finally {
             bgr.release()
         }
     }
+
+    private fun textLine(what: String, text: String) =
+        if (text.isBlank()) "✗ $what: nothing readable" else "✓ $what: \"${text.replace('\n', ' ').take(80)}\""
+
+    private fun barcodeLine(b: Collection<String>) =
+        if (b.isEmpty()) "· Barcodes: none" else "✓ Barcodes: ${b.joinToString().take(80)}"
 
     /** OCR at 0/90/180/270 degrees (labels lie any way round); keep the reading that best fits the list. */
     private fun readText(zone: Mat, entries: List<SampleEntry>, source: String): String {
