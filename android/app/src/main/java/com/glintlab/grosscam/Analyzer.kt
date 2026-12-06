@@ -59,7 +59,7 @@ class Analyzer(private val context: Context) {
     private val barcode = BarcodeScanning.getClient()
 
     /** Blocking; background thread. */
-    fun analyze(jpeg: File, layout: TableLayout, entries: List<SampleEntry>): Result {
+    fun analyze(jpeg: File, layout: TableLayout, entries: List<SampleEntry>, progress: (List<String>) -> Unit = {}): Result {
         val flags = mutableListOf<String>()
         val barcodes = linkedSetOf<String>()
         // Whole-frame barcode pass (barcodes can be anywhere, e.g. on the container).
@@ -76,6 +76,7 @@ class Analyzer(private val context: Context) {
             val markers = Measure.detectMarkers(gray)
             gray.release()
             val cal = Measure.calibrate(markers, layout)
+            progress(report + (if (cal == null) "✗ Markers: not all 4 found" else "✓ Markers: all 4") + "… reading labels")
             val known = markers.keys.filter { it in 0..3 }.sorted()
             if (cal == null) {
                 report += "✗ Markers: found ${known.size} of 4" + (if (known.isEmpty()) "" else " (${known.joinToString()})") +
@@ -93,6 +94,7 @@ class Analyzer(private val context: Context) {
             // One work zone: find every object, then read text on each one at higher resolution.
             val work = Measure.warpZone(bgr, cal, layout.workArea(), layout.pxPerMm)
             val found = Scene.find(work, layout)
+            progress(report + ("✓ I see: " + found.objects.groupingBy { it.kind }.eachCount().entries.joinToString { "${it.value} ${it.key.name.lowercase()}" }.ifBlank { "nothing" }) + "… reading labels")
             val texts = linkedMapOf("cassette" to mutableListOf<String>(), "slide" to mutableListOf(), "container" to mutableListOf())
             val unread = mutableListOf<String>()
             // Labels first, then the largest tissue-like blobs (a blob with printed text is a label, not tissue).

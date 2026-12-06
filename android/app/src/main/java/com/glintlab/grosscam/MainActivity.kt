@@ -98,6 +98,10 @@ class MainActivity : AppCompatActivity() {
         b.settings.setOnClickListener { showSettings() }
         b.retry.setOnClickListener { sendPending() }
         b.signIn.setOnClickListener { signIn() }
+        b.sayId.setOnClickListener { if (!busy) listen() }
+        b.typeId.setOnClickListener { typeId() }
+        b.skip.setOnClickListener { waiting?.let { heard(it, "skip") } }
+        b.retake.setOnClickListener { waiting?.let { heard(it, "retake") } }
 
         val needed = arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
         if (needed.all { ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED }) startCamera()
@@ -215,7 +219,7 @@ class MainActivity : AppCompatActivity() {
         updatePendingLabel()
         lifecycleScope.launch {
             val (entries, listLine) = withContext(Dispatchers.IO) { loadEntries(project) }
-            val a = withContext(Dispatchers.Default) { runCatching { analyzer.analyze(file, settings.layout(), entries) } }
+            val a = withContext(Dispatchers.Default) { runCatching { analyzer.analyze(file, settings.layout(), entries) { lines -> status((listOf(listLine) + lines).joinToString("\n")) } } }
             a.onFailure { busy = false; status("Analysis failed: ${it.message}\nPhoto kept on phone."); speak("Analysis failed."); return@launch }
             val analysis = a.getOrThrow().let { it.copy(report = listOf(listLine) + it.report) }
             (analysis.annotatedJpeg ?: analysis.previewJpeg)?.let { b.lastImage.setImageBitmap(BitmapFactory.decodeByteArray(it, 0, it.size)) }
@@ -225,13 +229,47 @@ class MainActivity : AppCompatActivity() {
             else {
                 waiting = Waiting(file, project, analysis, entries)
                 busy = false
-                status(lastReport.joinToString("\n") + "\n\nNo matching sample ID. Press the button and say the ID, \"skip\", or \"retake\".")
-                speak("I can't find a matching sample I D. Say the sample I D, or say skip, or retake.") { runOnUiThread { listen() } }
+                val reason = failureReason(analysis, entries)
+                status(lastReport.joinToString("\n") + "\n\n$reason\nSay the ID, type it, save without an ID, or retake.")
+                showAnswerBar(true)
+                speak("$reason Say the sample I D, or say skip, or retake.") { runOnUiThread { listen() } }
             }
         }
     }
 
     private var lastReport: List<String> = emptyList()
+
+    /** One plain sentence on why no ID was matched, for the screen and the voice prompt. */
+    private fun failureReason(a: Analyzer.Result, entries: List<SampleEntry>): String {
+        val seen = a.objectsSeen.ifBlank { null }
+        val text = a.zoneText.values.joinToString(" ").trim()
+        return when {
+            entries.isEmpty() && !settings.testMode -> "I can't find a sample list for project ${settings.project}."
+            entries.isEmpty() -> "There are no test sample I Ds typed in Settings."
+            a.annotatedJpeg == null -> "I can't see all four table markers."
+            seen == null -> "I don't see anything between the markers."
+            text.isBlank() && a.barcodes.isEmpty() -> "I see $seen, but I can't read any label."
+            else -> "I see $seen and read ${text.take(40)}, but it isn't in the sample list."
+        }
+    }
+
+    private fun showAnswerBar(show: Boolean) = runOnUiThread {
+        b.answerBar.visibility = if (show) android.view.View.VISIBLE else android.view.View.GONE
+    }
+
+    private fun typeId() {
+        val w = waiting ?: return
+        val input = EditText(this).apply { hint = "Sample ID"; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS }
+        AlertDialog.Builder(this).setTitle("Type the sample ID").setView(input)
+            .setPositiveButton("OK") { _, _ ->
+                val typed = input.text.toString().trim()
+                if (typed.isEmpty()) return@setPositiveButton
+                val m = decide(w.analysis, w.entries, typed)
+                    ?: MatchResult(MatchStatus.UNMATCHED, typed, "typed", detail = "typed ID not in sample list")
+                save(w.file, w.project, w.analysis, m, typed)
+            }
+            .setNegativeButton("Cancel", null).show()
+    }
 
     /** Sample IDs: typed test IDs in test mode, otherwise the project's sample lists in Drive. Plus a report line. */
     private fun loadEntries(project: String): Pair<List<SampleEntry>, String> {
@@ -285,6 +323,7 @@ class MainActivity : AppCompatActivity() {
     private fun save(file: File, project: String, a: Analyzer.Result, m: MatchResult, dictated: String?) {
         busy = true
         waiting = null
+        showAnswerBar(false)
         status(describe(a) + "\n\nSaving to Drive…")
         val stamp = file.nameWithoutExtension.substringAfter('_')
         val when_ = runCatching { SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).parse(stamp)!!) }.getOrDefault(stamp)
@@ -404,7 +443,7 @@ class MainActivity : AppCompatActivity() {
         val word = said.trim().lowercase()
         when {
             word in setOf("retake", "again", "cancel", "delete", "discard") -> {
-                waiting = null; w.file.delete(); updatePendingLabel()
+                waiting = null; showAnswerBar(false); w.file.delete(); updatePendingLabel()
                 status("Discarded. Ready."); speak("Discarded. Ready for the next photo.")
             }
             word in setOf("skip", "save", "no id", "no i d", "unknown") ->
