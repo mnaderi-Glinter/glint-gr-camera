@@ -3,13 +3,15 @@
 An overhead phone (Samsung S26 Ultra now, S23 Ultra later) photographs the grossing table.
 **Everything runs on the phone**: no server, no API key, no cloud billing. For each sample it:
 
-1. Finds four printed markers on the table and flattens the taped zones (OpenCV).
-2. Reads the text in the cassette, slide and container zones, plus any barcode
-   (Google ML Kit, on-device and offline).
+1. Finds four printed markers on the table and flattens the area between them (OpenCV).
+2. Finds every object in that one area and sorts it by size, shape and colour: tissue,
+   cassette (~41 x 28 mm), slide (75 x 25 mm or its label end), container, glove, instrument.
+   Reads text and barcodes on each object (Google ML Kit, on-device and offline); an object
+   with printed text is a label, never tissue.
 3. Matches that text to the study's Glint sample IDs. If it can't, the phone says
    "I can't find a matching sample ID. Say the sample ID, or say skip, or retake."
-4. Measures the tissue in the tissue zone in mm (OpenCV).
-5. Saves the photo and the measured tissue image to Drive and adds one row to the
+4. Measures each tissue piece in mm (OpenCV).
+5. Saves the photo, the flattened work area and an annotated image to Drive and adds one row to the
    study sheet's **Grossing** tab, signed in as the operator's Google account.
 
 ```
@@ -21,28 +23,22 @@ phone app (android/app)  -- ML Kit OCR + barcodes, OpenCV markers + measurement 
 Images go only to Glint's Google Drive. Nothing is sent to Anthropic or any AI service.
 AI tagging (organ, quality) is a possible later add-on, off by default, to be decided on cost.
 
-## Table layout
+## Table setup
 
 Four markers (ids 0-3, print with `python tools/make_markers.py --size-mm 40`) at the corners
 of the work area: 0 top-left, 1 top-right, 2 bottom-right, 3 bottom-left as the camera sees it.
-Default layout, in mm from marker 0's centre (change in the app under Settings > Table layout):
+Default: marker centres 400 x 300 mm apart (Settings > Marker layout). Everything between them
+is one zone; no taped boxes.
 
-| Zone | x, y, width, height | Goes to |
-|---|---|---|
-| Marker centres | 400 x 300 rectangle | calibration |
-| Tissue | 15, 15, 230, 270 | tissue length / width / area |
-| Container label | 260, 15, 125, 125 | column D |
-| Cassette | 260, 155, 60, 130 | column B |
-| Slide | 330, 155, 55, 130 | column C |
-
-Outline the zones with coloured tape. The tissue zone should be plain table (a printed grid is
-fine; lines thinner than 1.5 mm are ignored). Blue gloves and pieces touching the zone edge are
-flagged. The camera uses 3x zoom by default so the work area fills the frame at ~1 m.
+Use a plain, dark, matte mat (dark grey or black; not blue, which reads as a glove) so white
+labels, cassettes and pale tissue stand out. A printed grid is fine (lines under 1.5 mm are
+ignored). Objects touching the edge of the area, and overlapping objects, may be mis-sorted.
+The camera uses 3x zoom by default so the work area fills the frame at ~1 m.
 
 ## Where things go
 
 - Images: Lab shared drive / `Grossing-Accessioning Images` / `<project>` / `<capture #>_<sample ID>` /
-  `0007_26-341-98787_overview.jpg`, `_tissue.jpg`, `_annotated.jpg`. Unmatched: `0007_UNMATCHED`.
+  `0007_26-341-98787_overview.jpg`, `_workarea.jpg`, `_annotated.jpg`. Unmatched: `0007_UNMATCHED`.
 - Rows: the study's Google Sheet in the sample-lists folder (name contains the project ID).
   Sample IDs come from its **Glint IDs** tab (column A = Glint ID, further columns = aliases).
   Rows are appended to its **Grossing** tab (created if missing). No study Google Sheet:
@@ -50,8 +46,8 @@ flagged. The camera uses 3x zoom by default so the work area fills the frame at 
 
 Grossing tab: A capture #, B cassette text, C slide text, D container text, E barcode,
 F dictated ID, G sample ID, H match status, I ID source, J-L tissue length / width (largest piece)
-and total area, M pieces, N folder, O overview, P annotated, Q tissue image, R date/time,
-S project, T operator, U flags.
+and total area, M pieces, N objects seen, O folder, P overview, Q annotated, R work area,
+S date/time, T project, U operator, V flags.
 
 ## Setup
 

@@ -89,7 +89,8 @@ object Measure {
      * Find and measure tissue in a flattened tissue-zone image (`pxPerMm` resolution).
      * Pieces touching the zone edge, and blue glove-coloured blobs, are skipped and flagged.
      */
-    fun measureTissue(zoneBgr: Mat, pxPerMm: Double, p: MeasureParams = MeasureParams()): TissueResult {
+    /** Mask of everything that isn't table (thin lines removed) plus the Lab image. `ignore` areas are blanked. */
+    fun foregroundMask(zoneBgr: Mat, pxPerMm: Double, p: MeasureParams = MeasureParams(), ignore: List<Rect> = emptyList()): Pair<Mat, Mat> {
         val rows = zoneBgr.rows(); val cols = zoneBgr.cols()
         val lab = Mat()
         Imgproc.cvtColor(zoneBgr, lab, Imgproc.COLOR_BGR2Lab)
@@ -118,12 +119,19 @@ object Measure {
             m[k] = if (sqrt(dl * dl + da * da + db * db) > p.colourThreshold) 255.toByte() else 0
         }
         mask.put(0, 0, m)
+        for (r in ignore) Imgproc.rectangle(mask, r, Scalar(0.0), -1)
 
         val open = odd((p.minFeatureMm * pxPerMm).roundToInt())
         Imgproc.morphologyEx(mask, mask, Imgproc.MORPH_OPEN, Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE, Size(open.toDouble(), open.toDouble())))
         val close = odd((1.0 * pxPerMm).roundToInt())
         Imgproc.morphologyEx(mask, mask, Imgproc.MORPH_CLOSE, Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE, Size(close.toDouble(), close.toDouble())), Point(-1.0, -1.0), 2)
 
+        return mask to lab
+    }
+
+    fun measureTissue(zoneBgr: Mat, pxPerMm: Double, p: MeasureParams = MeasureParams()): TissueResult {
+        val rows = zoneBgr.rows(); val cols = zoneBgr.cols()
+        val (mask, lab) = foregroundMask(zoneBgr, pxPerMm, p)
         val contours = ArrayList<MatOfPoint>()
         Imgproc.findContours(mask, contours, Mat(), Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_SIMPLE)
 

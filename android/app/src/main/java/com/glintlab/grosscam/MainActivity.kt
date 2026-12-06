@@ -250,6 +250,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun describe(a: Analyzer.Result): String = buildString {
         a.zoneText.forEach { (k, v) -> if (v.isNotBlank()) append("$k: ${v.replace('\n', ' ')}\n") }
+        if (a.objectsSeen.isNotBlank()) append("seen: ${a.objectsSeen}\n")
         if (a.barcodes.isNotEmpty()) append("barcode: ${a.barcodes.joinToString()}\n")
         val pieces = a.tissue?.pieces.orEmpty()
         pieces.maxByOrNull { it.areaMm2 }?.let {
@@ -271,7 +272,7 @@ class MainActivity : AppCompatActivity() {
             containerText = a.zoneText["container"].orEmpty().replace('\n', ' '),
             barcode = a.barcodes.joinToString("; "),
             dictated = dictated.orEmpty(),
-            match = m, tissue = a.tissue, dateTime = when_, project = project, operator = settings.operator,
+            match = m, tissue = a.tissue, objectsSeen = a.objectsSeen, dateTime = when_, project = project, operator = settings.operator,
             extraFlags = a.flags.filter { it !in a.tissue?.flags.orEmpty() } + listOfNotNull(m.detail.ifBlank { null }),
         )
         lifecycleScope.launch {
@@ -415,7 +416,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(48, 12, 48, 0)
             listOf("Operator initials" to op, "Camera zoom (3 = about 50 × 37 cm at 1 m)" to zoom,
                 "Images folder ID (Grossing-Accessioning Images)" to root, "Sample lists folder ID" to lists,
-                "Sample ID tab in study sheet" to idsTab, "Grossing tab name" to tab, "Table layout (mm)" to layout,
+                "Sample ID tab in study sheet" to idsTab, "Grossing tab name" to tab, "Marker layout (mm)" to layout,
             ).forEach { (t, v) -> addView(label(t)); addView(v) }
         }
         AlertDialog.Builder(this).setTitle("Settings").setView(android.widget.ScrollView(this).apply { addView(box) })

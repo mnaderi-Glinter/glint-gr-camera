@@ -16,14 +16,15 @@ object Row {
         "Tissue width (mm)",  // K
         "Tissue area (mm2)",  // L
         "Tissue pieces",      // M
-        "Sample folder",      // N
-        "Overview image",     // O
-        "Annotated image",    // P
-        "Tissue image",       // Q
-        "Date/time",          // R
-        "Project",            // S
-        "Operator",           // T
-        "Flags",              // U
+        "Objects seen",       // N
+        "Sample folder",      // O
+        "Overview image",     // P
+        "Annotated image",    // Q
+        "Work area image",    // R
+        "Date/time",          // S
+        "Project",            // T
+        "Operator",           // U
+        "Flags",              // V
     )
 
     data class Capture(
@@ -35,6 +36,7 @@ object Row {
         val dictated: String = "",
         val match: MatchResult? = null,
         val tissue: TissueResult? = null,
+        val objectsSeen: String = "",
         val folderLink: String = "",
         val overviewLink: String = "",
         val annotatedLink: String = "",
@@ -67,10 +69,11 @@ object Row {
             main?.let { mm(it.widthMm) } ?: "",
             if (pieces.isEmpty()) "" else mm(pieces.sumOf { it.areaMm2 }),
             if (c.tissue == null) "" else pieces.size.toString(),
+            c.objectsSeen,
             link(c.folderLink, "folder"),
             link(c.overviewLink, "overview"),
             link(c.annotatedLink, "annotated"),
-            link(c.tissueLink, "tissue"),
+            link(c.tissueLink, "work area"),
             c.dateTime, c.project, c.operator,
             flags.joinToString("; "),
         )

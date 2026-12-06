@@ -6,7 +6,7 @@ import com.glintlab.grosscam.core.SampleEntry
 
 /**
  * Writes one capture to Google Drive and the study sheet, as the signed-in user:
- *   <root>/<project>/<capture#>_<sampleID>/<capture#>_<sampleID>_overview.jpg, ..._tissue.jpg, ..._annotated.jpg
+ *   <root>/<project>/<capture#>_<sampleID>/<capture#>_<sampleID>_overview.jpg, ..._workarea.jpg, ..._annotated.jpg
  *   study sheet (in the sample-lists folder, name contains the project ID) > tab "Grossing", one row per capture.
  * If no study Google Sheet exists, a "Grossing log <project>" sheet is created in the project folder.
  */
@@ -36,7 +36,7 @@ class Recorder(private val g: GoogleRest, private val settings: Settings) {
         val prefix = "%04d_%s".format(n, sid.replace(Regex("[^A-Za-z0-9_.-]"), "_"))
         val folder = g.getOrCreateFolder(s.projectFolderId, prefix)
         val overview = g.upload(folder.id, "${prefix}_overview.jpg", overviewJpeg)
-        val tissue = a.tissueJpeg?.let { g.upload(folder.id, "${prefix}_tissue.jpg", it) }
+        val tissue = a.tissueJpeg?.let { g.upload(folder.id, "${prefix}_workarea.jpg", it) }
         val annotated = a.annotatedJpeg?.let { g.upload(folder.id, "${prefix}_annotated.jpg", it) }
         val flags = base.extraFlags + (if (s.entries.isEmpty()) listOf("no sample list (tab '${settings.idsTab}') for $project") else emptyList())
         val row = base.copy(

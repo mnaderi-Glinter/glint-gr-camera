@@ -12,28 +12,29 @@ data class RectMm(val x: Double, val y: Double, val w: Double, val h: Double) {
 }
 
 /**
- * The taped layout of the grossing area. Four printed ArUco markers (ids 0-3: top-left,
- * top-right, bottom-right, bottom-left as the camera sees them) frame the area; their
- * centres form a `markerW` x `markerH` mm rectangle. Inside it, taped zones:
- *  - tissue: anything here that isn't table is measured as tissue
- *  - cassette / slide / container: text read here goes to sheet columns B / C / D
+ * The grossing area: four printed ArUco markers (ids 0-3: top-left, top-right, bottom-right,
+ * bottom-left as the camera sees them) whose centres form a `markerW` x `markerH` mm rectangle.
+ * Everything inside it is one work zone; objects are told apart by shape, size, colour and text.
  */
 data class TableLayout(
     val markerW: Double = 400.0,
     val markerH: Double = 300.0,
-    val tissue: RectMm = RectMm(15.0, 15.0, 230.0, 270.0),
-    val container: RectMm = RectMm(260.0, 15.0, 125.0, 125.0),
-    val cassette: RectMm = RectMm(260.0, 155.0, 60.0, 130.0),
-    val slide: RectMm = RectMm(330.0, 155.0, 55.0, 130.0),
-    /** Resolution of the flattened top-down image used for measuring. */
+    /** Printed marker size (black square), mm. */
+    val markerMm: Double = 40.0,
+    /** Resolution of the flattened top-down image used for finding and measuring objects. */
     val pxPerMm: Double = 5.0,
 ) {
-    fun labelZones(): Map<String, RectMm> = linkedMapOf("cassette" to cassette, "slide" to slide, "container" to container)
+    fun workArea() = RectMm(0.0, 0.0, markerW, markerH)
+
+    /** Corner squares (in work-area mm) covered by the markers and their white margin. */
+    fun markerCorners(): List<RectMm> {
+        val r = markerMm / 2 + 8.0
+        return listOf(RectMm(0.0, 0.0, r, r), RectMm(markerW - r, 0.0, r, r),
+            RectMm(markerW - r, markerH - r, r, r), RectMm(0.0, markerH - r, r, r))
+    }
 
     fun toJson(): String = JSONObject()
-        .put("markerW", markerW).put("markerH", markerH)
-        .put("tissue", tissue.toJson()).put("container", container.toJson())
-        .put("cassette", cassette.toJson()).put("slide", slide.toJson())
+        .put("markerW", markerW).put("markerH", markerH).put("markerMm", markerMm)
         .put("pxPerMm", pxPerMm).toString(2)
 
     companion object {
@@ -42,11 +43,7 @@ data class TableLayout(
             val d = TableLayout()
             return TableLayout(
                 j.optDouble("markerW", d.markerW), j.optDouble("markerH", d.markerH),
-                j.optJSONObject("tissue")?.let(RectMm::fromJson) ?: d.tissue,
-                j.optJSONObject("container")?.let(RectMm::fromJson) ?: d.container,
-                j.optJSONObject("cassette")?.let(RectMm::fromJson) ?: d.cassette,
-                j.optJSONObject("slide")?.let(RectMm::fromJson) ?: d.slide,
-                j.optDouble("pxPerMm", d.pxPerMm),
+                j.optDouble("markerMm", d.markerMm), j.optDouble("pxPerMm", d.pxPerMm),
             )
         }
     }

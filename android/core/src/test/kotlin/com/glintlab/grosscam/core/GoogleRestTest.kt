@@ -74,6 +74,6 @@ class GoogleRestTest {
         val v = Row.values(Row.Capture(4, cassetteText = "=CMD()", folderLink = "https://x"))
         assertEquals(Row.HEADER.size, v.size)
         assertEquals("'=CMD()", v[1])
-        assertTrue(v[13].startsWith("=HYPERLINK("))
+        assertTrue(v[14].startsWith("=HYPERLINK("))
     }
 }
