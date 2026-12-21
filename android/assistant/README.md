@@ -21,7 +21,7 @@ Shared logic (dialogue, quiet rules, trigger, queue, QC overlay, cloud client) i
 1. Install `glint-grossing-assistant.apk` from the repo's `phone-test` release.
 2. Print the flip card and the 4 table markers at 100%.
 3. **Device token:** open the app → Settings → paste the station token into "Paste device token" → Save token → Test connection. It is stored encrypted (Android Keystore) and never shown again. Remove token clears it.
-4. Settings: project, operator, mic window, zoom. Sign in with the lab Google account (scientist@glintlab.com).
+4. Settings: project, operator, mic window, zoom. Sign in with the shared lab Google account.
 
 Google sign-in needs an Android OAuth client in GCP project `glint-grosscam` for package `com.glintlab.grossassist`,
 SHA-1 `CA:37:2A:BE:22:3C:15:A6:F0:A4:83:EE:ED:65:7E:76:F8:9C:1C:5A` (same fixed debug key as the camera app). Until then, records stay in the queue.
