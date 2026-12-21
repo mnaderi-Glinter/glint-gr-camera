@@ -247,3 +247,28 @@ class QueueTest {
         assertTrue(row.any { it.startsWith("=HYPERLINK(\"https://drive/x\"") })
     }
 }
+
+class CardHysteresisTest {
+    @Test fun briefMissesKeepTheCard() {
+        val t = Trigger(); val q = QuietRules()
+        var now = 0L
+        repeat(4) { t.onFrame(now, Card.ASSIST, 0.0, q); now += 500 }
+        assertEquals(Card.ASSIST, t.card)
+        // Detection flickers: every other frame missed, for 10 s. Card stays Assist.
+        repeat(20) { i -> t.onFrame(now, if (i % 2 == 0) Card.NONE else Card.ASSIST, 0.0, q); now += 500; assertEquals(Card.ASSIST, t.card) }
+        // Gone for real: becomes NONE after ~6 s.
+        repeat(10) { t.onFrame(now, Card.NONE, 0.0, q); now += 500 }
+        assertEquals(Card.ASSIST, t.card)
+        repeat(4) { t.onFrame(now, Card.NONE, 0.0, q); now += 500 }
+        assertEquals(Card.NONE, t.card)
+    }
+
+    @Test fun flipToOffIsQuick() {
+        val t = Trigger(); val q = QuietRules()
+        var now = 0L
+        repeat(4) { t.onFrame(now, Card.ASSIST, 0.0, q); now += 500 }
+        repeat(3) { t.onFrame(now, Card.OFF, 0.0, q); now += 500 }
+        assertEquals(Card.OFF, t.card)
+        assertTrue(t.describe(now).startsWith("card=off"))
+    }
+}

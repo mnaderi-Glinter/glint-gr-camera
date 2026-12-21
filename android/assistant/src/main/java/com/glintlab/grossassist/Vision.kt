@@ -34,21 +34,39 @@ import kotlin.math.max
 class Vision {
     private val ocr = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
     private val barcode = BarcodeScanning.getClient()
-    private val aruco by lazy { ArucoDetector(Objdetect.getPredefinedDictionary(Objdetect.DICT_4X4_50), DetectorParameters()) }
 
-    /** Which card side is in a live frame (grayscale Y plane). */
-    fun card(y: ByteArray, width: Int, height: Int, rowStride: Int): Card {
+    /** What the camera saw of the flip card in one live frame. */
+    data class CardReading(val card: Card, val ids: List<Int>, val cardSidePx: Double, val frameW: Int, val ms: Long)
+
+    private val cardDetector by lazy {
+        ArucoDetector(Objdetect.getPredefinedDictionary(Objdetect.DICT_4X4_50), DetectorParameters().apply {
+            // Tolerate screens and glossy laminate: wider threshold windows, smaller markers, some perspective.
+            set_adaptiveThreshWinSizeMin(5); set_adaptiveThreshWinSizeMax(45); set_adaptiveThreshWinSizeStep(8)
+            set_minMarkerPerimeterRate(0.015)
+            set_polygonalApproxAccuracyRate(0.05)
+            set_errorCorrectionRate(0.8)
+        })
+    }
+
+    /** Which card side is in a live frame (grayscale Y plane, full analysis resolution). */
+    fun card(y: ByteArray, width: Int, height: Int, rowStride: Int): CardReading {
+        val t0 = System.currentTimeMillis()
         val m = Mat(height, rowStride, CvType.CV_8U)
         m.put(0, 0, y)
         val gray = m.submat(0, height, 0, width)
-        val small = Mat()
-        val s = 1280.0 / max(width, height)
-        if (s < 1) Imgproc.resize(gray, small, Size(width * s, height * s), 0.0, 0.0, Imgproc.INTER_AREA) else gray.copyTo(small)
         val corners = ArrayList<Mat>(); val ids = Mat()
-        aruco.detectMarkers(small, corners, ids)
+        cardDetector.detectMarkers(gray, corners, ids)
         val found = (0 until ids.rows()).map { ids.get(it, 0)[0].toInt() }
-        m.release(); small.release(); ids.release(); corners.forEach { it.release() }
-        return CardMarkers.fromIds(found)
+        var side = 0.0
+        found.forEachIndexed { i, id ->
+            if (id == CardMarkers.ASSIST_ID || id == CardMarkers.OFF_ID) {
+                val c = corners[i]
+                val p0 = c.get(0, 0); val p1 = c.get(0, 1)
+                side = max(side, Math.hypot(p1[0] - p0[0], p1[1] - p0[1]))
+            }
+        }
+        m.release(); ids.release(); corners.forEach { it.release() }
+        return CardReading(CardMarkers.fromIds(found), found, side, width, System.currentTimeMillis() - t0)
     }
 
     data class Label(val text: String, val source: String, val match: MatchResult?, val cropJpeg: ByteArray)
@@ -64,6 +82,10 @@ class Vision {
         val unreadCrops: List<Pair<String, ByteArray>>,
         val seen: String,
         val failure: String?,
+        /** For the self-test: table markers found (0-3) and fit error, and every object with its size. */
+        val markers: List<Int> = emptyList(),
+        val fitMm: Double = -1.0,
+        val objects: List<String> = emptyList(),
     ) {
         fun release() = work?.release()
     }
@@ -87,7 +109,7 @@ class Vision {
                 }
                 val missing = (0..3).filter { it !in markers }
                 return Shot(jpeg, null, layout.pxPerMm, emptyList(), labels, unread, "",
-                    "I can't see all four table markers (missing ${missing.joinToString()}).")
+                    "I can't see all four table markers (missing ${missing.joinToString()}).", markers.keys.filter { it in 0..3 }.sorted())
             }
             val work = Measure.warpZone(bgr, cal, layout.workArea(), layout.pxPerMm)
             val scene = Scene.find(work, layout)
@@ -110,7 +132,9 @@ class Vision {
                 scene.objects.isEmpty() -> "I don't see anything between the markers"
                 else -> "I see $counts, but no tissue"
             }
-            return Shot(jpeg, work, layout.pxPerMm, tissue.pieces, labels, unread, counts, failure)
+            return Shot(jpeg, work, layout.pxPerMm, tissue.pieces, labels, unread, counts, failure,
+                markers.keys.filter { it in 0..3 }.sorted(), cal.reprojectionErrorMm,
+                scene.objects.map { "${it.kind.name.lowercase()} ${it.lengthMm} x ${it.widthMm} mm" })
         } finally {
             bgr.release()
         }

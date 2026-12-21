@@ -87,8 +87,15 @@ class AssistActivity : AppCompatActivity() {
     private var camera: Camera? = null
     private val analysisExec = Executors.newSingleThreadExecutor()
     private var lastSmall: ByteArray? = null
-    private var lastCardCheck = 0L
-    private var lastCard = Card.NONE
+    private val diag = Diagnostics()
+    private lateinit var events: EventLog
+    private lateinit var diagText: TextView
+    private lateinit var reportPanel: LinearLayout
+    private lateinit var reportText: TextView
+    private var showDiag = false
+    private var selfTesting = false
+    private var selfTestHeard: kotlinx.coroutines.CompletableDeferred<String?>? = null
+    private var lastReport = ""
     /** Testing without a printed card: null = use the camera. */
     private var cardOverride: Card? = null
 
@@ -111,6 +118,8 @@ class AssistActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         if (!OpenCVLoader.initLocal()) android.util.Log.e("assist", "OpenCV failed to load")
         prefs = Prefs(this)
+        events = EventLog(filesDir)
+        events.add("app started")
         tokens = TokenStore(this)
         queue = OfflineQueue(File(filesDir, "queue"))
         auth = GoogleAuth(this)
@@ -123,8 +132,16 @@ class AssistActivity : AppCompatActivity() {
         dialogue.project = prefs.project
         dialogue.operator = prefs.operator
         voice = VoiceIO(this,
-            onHeard = { said -> heardLine.text = "Heard: \"$said\""; act(dialogue.heard(said)) },
-            onWindowClosed = { act(dialogue.micTimeout()) },
+            onHeard = { said ->
+                heardLine.text = "Heard: \"$said\""
+                events.add("heard: $said")
+                val st = selfTestHeard
+                if (st != null) { selfTestHeard = null; st.complete(said) } else act(dialogue.heard(said))
+            },
+            onWindowClosed = {
+                val st = selfTestHeard
+                if (st != null) { selfTestHeard = null; st.complete(null) } else { events.add("mic window closed"); act(dialogue.micTimeout()) }
+            },
             onMicState = { on -> micChip.text = if (on) "● Mic on" else "Mic off"; micChip.setTextColor(if (on) Color.rgb(255, 80, 80) else Color.GRAY) })
         voice.start()
         buildUi()
@@ -161,6 +178,10 @@ class AssistActivity : AppCompatActivity() {
         cardChip = chip("Card: none")
         micChip = chip("Mic off")
         syncChip = chip("").apply { setTextColor(Color.rgb(255, 160, 0)) }
+        diagText = TextView(this).apply {
+            textSize = 14f; setTextColor(Color.rgb(170, 255, 170)); typeface = android.graphics.Typeface.MONOSPACE
+            setBackgroundColor(Color.argb(150, 0, 0, 0)); setPadding(12, 8, 12, 8); visibility = android.view.View.GONE
+        }
         thumb = ImageView(this).apply { adjustViewBounds = true; maxHeight = 360 }
         val chips = LinearLayout(this).apply { addView(cardChip); addView(micChip); addView(syncChip) }
         val buttons = LinearLayout(this).apply {
@@ -171,15 +192,29 @@ class AssistActivity : AppCompatActivity() {
                 text = "Test card: " + (cardOverride?.name?.lowercase() ?: "camera")
             } })
             addView(Button(context).apply { text = "Talk"; setOnClickListener { offer() } })
+            addView(Button(context).apply { text = "Diagnostics"; setOnClickListener { showDiag = !showDiag; diagText.visibility = if (showDiag) android.view.View.VISIBLE else android.view.View.GONE } })
+            addView(Button(context).apply { text = "Self-test"; setOnClickListener { selfTest() } })
+            addView(Button(context).apply { text = "Share log"; setOnClickListener { share(lastReport) } })
         }
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setPadding(24, 16, 24, 16)
-            addView(chips); addView(status); addView(heardLine); addView(thumb)
+            addView(chips); addView(status); addView(heardLine); addView(diagText); addView(thumb)
+        }
+        reportText = TextView(this).apply { textSize = 15f; setTextColor(Color.WHITE); typeface = android.graphics.Typeface.MONOSPACE }
+        reportPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.argb(235, 20, 20, 20)); setPadding(32, 24, 32, 24)
+            visibility = android.view.View.GONE
+            val bar = LinearLayout(context)
+            bar.addView(Button(context).apply { text = "Close"; setOnClickListener { reportPanel.visibility = android.view.View.GONE } })
+            bar.addView(Button(context).apply { text = "Share report"; setOnClickListener { share(lastReport) } })
+            addView(bar)
+            addView(android.widget.ScrollView(context).apply { addView(reportText) }, LinearLayout.LayoutParams(-1, -1))
         }
         val root = FrameLayout(this)
         root.addView(preview, ViewGroup.LayoutParams(-1, -1))
         root.addView(col, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
-        root.addView(buttons, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END))
+        root.addView(android.widget.HorizontalScrollView(this).apply { addView(buttons) }, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END))
+        root.addView(reportPanel, FrameLayout.LayoutParams(-1, -1))
         setContentView(root)
     }
 
@@ -203,7 +238,7 @@ class AssistActivity : AppCompatActivity() {
             imageCapture = ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY).build()
             val analysis = ImageAnalysis.Builder()
                 .setResolutionSelector(ResolutionSelector.Builder().setResolutionStrategy(
-                    ResolutionStrategy(android.util.Size(1280, 960), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER)).build())
+                    ResolutionStrategy(android.util.Size(1920, 1440), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER)).build())
                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build()
             analysis.setAnalyzer(analysisExec, ::onFrame)
             provider.unbindAll()
@@ -223,13 +258,12 @@ class AssistActivity : AppCompatActivity() {
             val small = Motion.downsample(y, img.width, img.height, plane.rowStride)
             val motion = lastSmall?.let { Motion.score(it, small) } ?: 0.0
             lastSmall = small
-            if (now - lastCardCheck > 600) {
-                lastCardCheck = now
-                lastCard = runCatching { vision.card(y, img.width, img.height, plane.rowStride) }.getOrDefault(Card.NONE)
-            }
-            val seen = cardOverride ?: lastCard
+            val reading = runCatching { vision.card(y, img.width, img.height, plane.rowStride) }
+                .getOrElse { Vision.CardReading(Card.NONE, emptyList(), 0.0, img.width, 0) }
+            diag.add(now, reading, motion)
+            val seen = cardOverride ?: reading.card
             runOnUiThread { onTrigger(now, seen, motion) }
-            Thread.sleep(300)
+            Thread.sleep(150)
         } finally {
             img.close()
         }
@@ -239,14 +273,17 @@ class AssistActivity : AppCompatActivity() {
         // While the app is busy (speaking, working, taking a still) its own activity shouldn't count.
         val events = trigger.onFrame(now, seen, if (working || busyCapture) 0.0 else motion, quiet)
         for (e in events) when (e) {
-            Trigger.Event.Offer -> offer()
-            Trigger.Event.ForgottenCard -> act(dialogue.forgottenCard())
+            Trigger.Event.Offer -> if (!selfTesting) { events.add("offer (card + activity)"); offer() }
+            Trigger.Event.ForgottenCard -> if (!selfTesting) { events.add("forgotten card reminder"); act(dialogue.forgottenCard()) }
             Trigger.Event.Withdrawn -> act(dialogue.withdrawn())
             is Trigger.Event.CardChanged -> {
+                events.add("card -> ${e.card.name.lowercase()} (marker ${diag.cardSidePx(now).toInt()} px)")
                 cardChip.text = "Card: " + when (e.card) { Card.ASSIST -> "Assist ✓"; Card.OFF -> "Off ✗"; Card.NONE -> "none" }
                 cardChip.setTextColor(when (e.card) { Card.ASSIST -> Color.GREEN; Card.OFF -> Color.RED; Card.NONE -> Color.WHITE })
             }
         }
+        if (showDiag) diagText.text = diag.text(now, trigger.describe(now),
+            "Mic ${micChip.text} · quiet ${if (quiet.canPrompt(now)) "no" else "until " + AssistRow.time(quiet.quietUntil).takeLast(8)} · dialogue ${dialogue.state.name.lowercase()} · override ${cardOverride?.name?.lowercase() ?: "none"}")
         if (!quiet.canPrompt(now)) status("Quiet until ${AssistRow.time(quiet.quietUntil).takeLast(8).take(5)}.")
     }
 
@@ -263,7 +300,7 @@ class AssistActivity : AppCompatActivity() {
     private fun act(outs: List<Out>) {
         var expectsInput = false
         for (o in outs) when (o) {
-            is Out.Say -> { voice.say(o.text, o.listen, windowMs()); status(o.text); if (o.listen) expectsInput = true }
+            is Out.Say -> { events.add("say: ${o.text}"); voice.say(o.text, o.listen, windowMs()); status(o.text); if (o.listen) expectsInput = true }
             Out.CloseMic -> voice.closeMic()
             Out.StartWorking -> { working = true; voice.muted = true; clicker.start(); expectsInput = true }
             Out.StopWorking -> { working = false; clicker.stop(); voice.muted = false; voice.resume() }
@@ -392,7 +429,7 @@ class AssistActivity : AppCompatActivity() {
                     if (held.pieces.size > 1) flags = flags + "${held.pieces.size} tissue pieces; AI values are the largest"
                 }
             }
-            queue.add(r.copy(flags = flags), files)
+            queue.add(r.copy(flags = flags), files).also { events.add("saved ${it.kind.name.lowercase()} ${it.sampleId} files=${it.files.keys}") }
         }
         saved.files["overlay"]?.let { name -> BitmapFactory.decodeFile(File(queue.filesDir, name).absolutePath)?.let { thumb.setImageBitmap(it) } }
         refreshSyncChip()
@@ -416,9 +453,49 @@ class AssistActivity : AppCompatActivity() {
         if (syncing) return
         syncing = true
         lifecycleScope.launch {
-            withContext(Dispatchers.IO) { runCatching { sync.run() } }
+            withContext(Dispatchers.IO) { runCatching { sync.run() }.onSuccess { if (it > 0) events.add("synced $it") }.onFailure { events.add("sync failed: ${it.message}") } }
             syncing = false
             refreshSyncChip()
         }
+    }
+
+    // ---------------- testing ----------------
+
+    private fun selfTest() {
+        if (selfTesting || dialogue.active) return
+        selfTesting = true
+        reportPanel.visibility = android.view.View.GONE
+        events.add("self-test started")
+        val host = object : SelfTest.Host {
+            override fun instruct(text: String) { voice.say(text, false, 0); status(text); events.add("test: $text") }
+            override fun diagnostics() = diag
+            override fun triggerCard() = trigger.card
+            override suspend fun still() = this@AssistActivity.still()
+            override fun vision() = vision
+            override fun prefs() = prefs
+            override fun tokens() = tokens
+            override fun entriesCount() = entries.size
+            override fun pendingCount() = queue.pendingCount()
+            override fun signedIn(): String? = runCatching { auth.accessToken(); null }.getOrElse { it.message ?: "not signed in" }
+            override fun listenOnce(windowMs: Long) = kotlinx.coroutines.CompletableDeferred<String?>().also { selfTestHeard = it; voice.openMic(windowMs) }
+        }
+        lifecycleScope.launch {
+            val report = runCatching { SelfTest(host).run() }.getOrElse { "Self-test stopped: ${it.message}" }
+            selfTesting = false
+            voice.closeMic()
+            lastReport = report
+            events.add("self-test done\n$report")
+            reportText.text = report
+            reportPanel.visibility = android.view.View.VISIBLE
+            status("Self-test finished.")
+        }
+    }
+
+    /** Send the report and the recent event log (text only) by email, Chat, Drive etc. */
+    private fun share(report: String) {
+        val body = (if (report.isNotEmpty()) "$report\n\n" else "") + "--- recent events ---\n" + events.tail(300)
+        startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
+            .putExtra(Intent.EXTRA_SUBJECT, "Grossing assistant test ${AssistRow.time(System.currentTimeMillis())}")
+            .putExtra(Intent.EXTRA_TEXT, body), "Share test log"))
     }
 }

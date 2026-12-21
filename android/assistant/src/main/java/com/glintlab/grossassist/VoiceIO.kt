@@ -74,6 +74,7 @@ class VoiceIO(
 
     private fun afterSpeech(id: String?) {
         if (id != null && listenAfter.remove(id) && queue.isEmpty()) openMic(pendingWindow)
+        else if (listening && queue.isEmpty()) arm()   // mic was opened while speaking: start now
     }
 
     fun openMic(windowMs: Long) {

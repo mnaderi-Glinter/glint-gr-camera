@@ -84,6 +84,8 @@ class Trigger(
     private val forgottenAfterMs: Long = 20 * 60_000L,
     /** Card side must be seen this long before it counts (avoids flicker while it is flipped). */
     private val cardSettleMs: Long = 1_000,
+    /** A card that was seen stays in force through misses (glare, a hand passing) for this long. */
+    private val cardLostMs: Long = 6_000,
 ) {
     sealed class Event {
         object Offer : Event()
@@ -98,6 +100,7 @@ class Trigger(
         private set
     private var seenCard = Card.NONE
     private var seenSince = 0L
+    private var lastCardSeen = Long.MIN_VALUE / 2
     private var activeSince = -1L
     private var lastActivity = 0L
     private var lastConversationEnd = Long.MIN_VALUE / 2
@@ -106,14 +109,28 @@ class Trigger(
     var conversationOpen = false
         private set
 
+    /** For the diagnostics screen. */
+    fun describe(now: Long): String = buildString {
+        append("card=").append(card.name.lowercase())
+        if (seenCard != card) append(" (seeing ${seenCard.name.lowercase()} ${(now - seenSince) / 100 / 10.0}s)")
+        append(if (activeSince >= 0) " · active ${(now - activeSince) / 100 / 10.0}s" else " · still")
+        val cool = maxOf(lastConversationEnd, lastOffer) + cooldownMs - now
+        if (cool > 0) append(" · cooldown ${cool / 1000}s")
+        if (conversationOpen) append(" · talking")
+    }
+
     fun conversationStarted() { conversationOpen = true }
     fun conversationEnded(now: Long) { conversationOpen = false; lastConversationEnd = now }
 
     /** Feed every analysed frame. */
     fun onFrame(now: Long, seen: Card, motion: Double, quiet: QuietRules): List<Event> {
         val events = ArrayList<Event>(2)
-        if (seen != seenCard) { seenCard = seen; seenSince = now }
-        if (seenCard != card && now - seenSince >= cardSettleMs) {
+        // Missed detections don't count as "no card" until the card has been gone for cardLostMs.
+        if (seen != Card.NONE) lastCardSeen = now
+        val effective = if (seen == Card.NONE && now - lastCardSeen < cardLostMs) seenCard else seen
+        if (effective != seenCard) { seenCard = effective; seenSince = now }
+        val settle = if (seenCard == Card.NONE) 0 else cardSettleMs
+        if (seenCard != card && now - seenSince >= settle) {
             card = seenCard
             events += Event.CardChanged(card)
             if (card == Card.ASSIST) { lastActivity = now; remindedForgotten = false }
