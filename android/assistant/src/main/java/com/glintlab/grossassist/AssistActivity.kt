@@ -271,8 +271,8 @@ class AssistActivity : AppCompatActivity() {
 
     private fun onTrigger(now: Long, seen: Card, motion: Double) {
         // While the app is busy (speaking, working, taking a still) its own activity shouldn't count.
-        val events = trigger.onFrame(now, seen, if (working || busyCapture) 0.0 else motion, quiet)
-        for (e in events) when (e) {
+        val evs = trigger.onFrame(now, seen, if (working || busyCapture) 0.0 else motion, quiet)
+        for (e in evs) when (e) {
             Trigger.Event.Offer -> if (!selfTesting) { events.add("offer (card + activity)"); offer() }
             Trigger.Event.ForgottenCard -> if (!selfTesting) { events.add("forgotten card reminder"); act(dialogue.forgottenCard()) }
             Trigger.Event.Withdrawn -> act(dialogue.withdrawn())
